@@ -1,0 +1,281 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Subject: [PATCH 09/10] [starnix] Add an XRGB8888 (BGRA) framebuffer pixel
+ format
+
+The framebuffer is R8G8B8A8: red in the low byte (`red.offset = 0`).
+Xorg's fbdev driver follows that for its default visual, so programs
+that honor the visual draw correctly, but Xorg's GLX visuals assume
+the usual Linux layout, XRGB8888 with red at bit 16. Anything rendered
+through GLX (Mesa) appears with red and blue swapped: SDL programs
+that use its OpenGL renderer, such as Chocolate Doom, showed blue
+skies and faces.
+
+Add a `pixel_format=rgba|bgra` argument to the framebuffer module.
+`bgra` allocates a B8G8R8A8 buffer and reports red at bit 16 and blue
+at bit 0. The default stays `rgba`, so existing containers don't
+change. Container features can now pass arguments to the framebuffer
+module (`framebuffer:pixel_format=bgra`, like `framebuffer
+pixel_format=bgra` in `modules`), and the stardev container uses
+`bgra`.
+
+Test: framebuffer and runner unit tests (parse_pixel_format,
+parse_framebuffer_feature_args); in the Debian container, Xorg's
+default visual now has red mask 0xff0000, and Chocolate Doom, Xorg's
+fbdev clients and Firefox all show correct colors.
+
+---
+ src/starnix/containers/stardev/BUILD.gn   |  4 +-
+ src/starnix/kernel/runner/src/features.rs | 17 +++++
+ src/starnix/modules/framebuffer/lib.rs    | 90 ++++++++++++++++++++---
+ src/starnix/modules/framebuffer/server.rs | 16 +++-
+ 4 files changed, 112 insertions(+), 15 deletions(-)
+
+diff --git a/src/starnix/containers/stardev/BUILD.gn b/src/starnix/containers/stardev/BUILD.gn
+index 0b6c4fd10ad..81a186336d9 100644
+--- a/src/starnix/containers/stardev/BUILD.gn
++++ b/src/starnix/containers/stardev/BUILD.gn
+@@ -21,7 +21,9 @@ if (stardev_path != "") {
+     package_name = "stardev"
+     features = [
+       "enable_suid",
+-      "framebuffer",
++      # XRGB8888, the layout Xorg's GLX visuals assume (see the framebuffer
++      # module's PixelLayout).
++      "framebuffer:pixel_format=bgra",
+       "ping_group_range:0,4294967294",
+       "rootfs_rw",
+     ]
+diff --git a/src/starnix/kernel/runner/src/features.rs b/src/starnix/kernel/runner/src/features.rs
+index bf8b2041fb4..9ae7c36e588 100644
+--- a/src/starnix/kernel/runner/src/features.rs
++++ b/src/starnix/kernel/runner/src/features.rs
+@@ -214,6 +214,12 @@ pub fn parse_features(
+             (Feature::Container, _) => features.container = true,
+             (Feature::CustomArtifacts, _) => features.custom_artifacts = true,
+             (Feature::Devtmpfs, _) => features.kernel.devtmpfs = true,
++            // `framebuffer:a=1,b=2` passes `a=1 b=2` to the framebuffer module, like a
++            // `framebuffer a=1 b=2` module specification.
++            (Feature::Framebuffer, Some(args)) => modules.add_with_args(
++                &feature.to_string(),
++                args.split(',').map(|arg| arg.trim_ascii().to_string()).collect(),
++            ),
+             (Feature::Framebuffer | Feature::NetworkManager | Feature::WakeupTest, _) => {
+                 modules.enable(&feature.to_string())
+             }
+@@ -360,6 +366,17 @@ mod tests {
+         )
+     }
+ 
++    #[fuchsia::test]
++    fn parse_framebuffer_feature_args() {
++        let start_info = test_start_info(
++            vec!["container".to_string(), "framebuffer:pixel_format=bgra".to_string()],
++            vec![],
++        );
++        let (_, modules) = parse_features(&start_info, &[]).expect("parse_features should succeed");
++        assert!(modules.is_enabled("framebuffer"));
++        assert_eq!(modules.args("framebuffer"), Some(&["pixel_format=bgra".to_string()][..]));
++    }
++
+     #[fuchsia::test]
+     fn parse_program_modules() {
+         let start_info = test_start_info(
+diff --git a/src/starnix/modules/framebuffer/lib.rs b/src/starnix/modules/framebuffer/lib.rs
+index 8046581bfd4..9bdad36ce47 100644
+--- a/src/starnix/modules/framebuffer/lib.rs
++++ b/src/starnix/modules/framebuffer/lib.rs
+@@ -77,17 +77,65 @@ impl std::str::FromStr for AspectRatio {
+     }
+ }
+ 
+-fn parse_args(args: &[&str]) -> Result<Option<AspectRatio>, anyhow::Error> {
+-    let mut aspect_ratio: Option<AspectRatio> = None;
++/// The byte order of the pixels in the framebuffer memory.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub(crate) enum PixelLayout {
++    /// Red, green, blue and alpha bytes, in that order in memory (`R8G8B8A8`).
++    #[default]
++    Rgba,
++    /// Blue, green, red and alpha bytes, in that order in memory (`B8G8R8A8`): the
++    /// `XRGB8888`/`ARGB8888` layout most Linux framebuffer drivers use, with red at bit 16. X
++    /// servers on fbdev assume it for their GLX visuals, so OpenGL clients show red and blue
++    /// swapped on an `R8G8B8A8` framebuffer.
++    Bgra,
++}
++
++impl std::str::FromStr for PixelLayout {
++    type Err = anyhow::Error;
++
++    fn from_str(layout: &str) -> Result<Self, Self::Err> {
++        match layout {
++            "rgba" => Ok(Self::Rgba),
++            "bgra" => Ok(Self::Bgra),
++            _ => Err(anyhow!("Invalid pixel_format: {layout:?} (expected rgba or bgra)")),
++        }
++    }
++}
++
++impl PixelLayout {
++    /// Sets the color channel bit fields of `info` for this layout.
++    fn set_bitfields(self, info: &mut fb_var_screeninfo) {
++        let (red_offset, blue_offset) = match self {
++            Self::Rgba => (0, 16),
++            Self::Bgra => (16, 0),
++        };
++        info.red = fb_bitfield { offset: red_offset, length: 8, msb_right: 0 };
++        info.green = fb_bitfield { offset: 8, length: 8, msb_right: 0 };
++        info.blue = fb_bitfield { offset: blue_offset, length: 8, msb_right: 0 };
++        info.transp = fb_bitfield { offset: 24, length: 8, msb_right: 0 };
++    }
++}
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++struct FramebufferArgs {
++    aspect_ratio: Option<AspectRatio>,
++    pixel_layout: PixelLayout,
++}
++
++fn parse_args(args: &[&str]) -> Result<FramebufferArgs, anyhow::Error> {
++    let mut parsed = FramebufferArgs::default();
+     for &arg in args {
+         match ArgNameAndValue::from(arg) {
+             ArgNameAndValue { name: "aspect_ratio", value: Some(value) } => {
+-                aspect_ratio = Some(value.parse()?);
++                parsed.aspect_ratio = Some(value.parse()?);
++            }
++            ArgNameAndValue { name: "pixel_format", value: Some(value) } => {
++                parsed.pixel_layout = value.parse()?;
+             }
+             _ => bail!("invalid framebuffer argument: {arg}"),
+         }
+     }
+-    Ok(aspect_ratio)
++    Ok(parsed)
+ }
+ 
+ /// Validates `framebuffer` module configuration `args`.
+@@ -121,11 +169,16 @@ impl Framebuffer {
+         enable_visual_debugging: bool,
+         initial_view_id_annotation: String,
+     ) -> Result<Arc<Framebuffer>, anyhow::Error> {
+-        let aspect_ratio = parse_args(args)?;
++        let FramebufferArgs { aspect_ratio, pixel_layout } = parse_args(args)?;
+         let registry = &kernel.device_registry;
+ 
+         let framebuffer = kernel.expando.get_or_try_init(|| {
+-            Framebuffer::new(aspect_ratio, enable_visual_debugging, initial_view_id_annotation)
++            Framebuffer::new(
++                aspect_ratio,
++                pixel_layout,
++                enable_visual_debugging,
++                initial_view_id_annotation,
++            )
+         })?;
+ 
+         let graphics_class = registry.objects.graphics_class();
+@@ -147,6 +200,7 @@ impl Framebuffer {
+     /// If the `aspect_ratio` is `None`, the framebuffer will be scaled to the display.
+     fn new(
+         aspect_ratio: Option<AspectRatio>,
++        pixel_layout: PixelLayout,
+         enable_visual_debugging: bool,
+         initial_view_id_annotation: String,
+     ) -> Result<Self, Errno> {
+@@ -170,12 +224,11 @@ impl Framebuffer {
+         info.xres_virtual = info.xres;
+         info.yres_virtual = info.yres;
+         info.bits_per_pixel = 32;
+-        info.red = fb_bitfield { offset: 0, length: 8, msb_right: 0 };
+-        info.green = fb_bitfield { offset: 8, length: 8, msb_right: 0 };
+-        info.blue = fb_bitfield { offset: 16, length: 8, msb_right: 0 };
+-        info.transp = fb_bitfield { offset: 24, length: 8, msb_right: 0 };
++        pixel_layout.set_bitfields(&mut info);
+ 
+-        if let Ok((server, memory, line_length)) = FramebufferServer::new(width, height) {
++        if let Ok((server, memory, line_length)) =
++            FramebufferServer::new(width, height, pixel_layout)
++        {
+             let server = Arc::new(server);
+             let memory_len = memory.info()?.size_bytes as u32;
+ 
+@@ -499,6 +552,21 @@ mod tests {
+     use starnix_core::testing::{anon_test_file, map_memory, spawn_kernel_and_run};
+     use starnix_core::vfs::{FileHandle, VecOutputBuffer};
+ 
++    #[::fuchsia::test]
++    fn parse_pixel_format() {
++        assert_eq!(parse_args(&[]).unwrap().pixel_layout, PixelLayout::Rgba);
++        let args = parse_args(&["pixel_format=bgra", "aspect_ratio=16:9"]).unwrap();
++        assert_eq!(args.pixel_layout, PixelLayout::Bgra);
++        assert_eq!(args.aspect_ratio, Some(AspectRatio { width: 16, height: 9 }));
++        assert!(parse_args(&["pixel_format=argb"]).is_err());
++
++        let mut info = fb_var_screeninfo::default();
++        PixelLayout::Bgra.set_bitfields(&mut info);
++        assert_eq!((info.red.offset, info.green.offset, info.blue.offset), (16, 8, 0));
++        PixelLayout::Rgba.set_bitfields(&mut info);
++        assert_eq!((info.red.offset, info.green.offset, info.blue.offset), (0, 8, 16));
++    }
++
+     fn create_test_framebuffer(width: u32, height: u32, bpp: u32) -> Arc<Framebuffer> {
+         let line_length = width * (bpp / 8);
+         let size = (line_length * height) as usize;
+diff --git a/src/starnix/modules/framebuffer/server.rs b/src/starnix/modules/framebuffer/server.rs
+index 279805b32fb..556f6cca99b 100644
+--- a/src/starnix/modules/framebuffer/server.rs
++++ b/src/starnix/modules/framebuffer/server.rs
+@@ -10,6 +10,7 @@
+ //! To display the `Framebuffer` as its view, a component must add the `framebuffer` feature to its
+ //! `.cml`.
+ 
++use crate::PixelLayout;
+ use anyhow::anyhow;
+ use fidl::endpoints::{create_proxy, create_request_stream};
+ use fidl_fuchsia_element as felement;
+@@ -97,7 +98,11 @@ pub struct FramebufferServer {
+ impl FramebufferServer {
+     /// Returns a `FramebufferServer` that has created a scene and registered a buffer with
+     /// Flatland, along with the allocated line length (stride).
+-    pub fn new(width: u32, height: u32) -> Result<(Self, Arc<MemoryObject>, u32), Errno> {
++    pub fn new(
++        width: u32,
++        height: u32,
++        pixel_layout: PixelLayout,
++    ) -> Result<(Self, Arc<MemoryObject>, u32), Errno> {
+         let allocator = connect_to_protocol_sync::<fuicomposition::AllocatorMarker>()
+             .map_err(|_| errno!(ENOENT))?;
+         let flatland =
+@@ -105,7 +110,8 @@ impl FramebufferServer {
+         flatland.set_debug_name("StarnixFrameBufferServer").map_err(|_| errno!(EINVAL))?;
+ 
+         let (memory, line_length) =
+-            init_fb_scene(&flatland, &allocator, width, height).map_err(|_| errno!(EINVAL))?;
++            init_fb_scene(&flatland, &allocator, width, height, pixel_layout)
++                .map_err(|_| errno!(EINVAL))?;
+ 
+         let (presentation_sender, presentation_receiver) = unbounded();
+         Ok((
+@@ -141,6 +147,7 @@ fn init_fb_scene(
+     allocator: &fuicomposition::AllocatorSynchronousProxy,
+     width: u32,
+     height: u32,
++    pixel_layout: PixelLayout,
+ ) -> Result<(MemoryObject, u32), anyhow::Error> {
+     flatland
+         .create_transform(&ROOT_TRANSFORM_ID)
+@@ -161,7 +168,10 @@ fn init_fb_scene(
+                     let mut buffer_allocator = BufferCollectionAllocator::new(
+                         width,
+                         height,
+-                        fimages2::PixelFormat::R8G8B8A8,
++                        match pixel_layout {
++                            PixelLayout::Rgba => fimages2::PixelFormat::R8G8B8A8,
++                            PixelLayout::Bgra => fimages2::PixelFormat::B8G8R8A8,
++                        },
+                         FrameUsage::Cpu,
+                         1,
+                     )?;
+-- 
+2.56.1.839.g22a8290db9-goog
+

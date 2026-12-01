@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Subject: [PATCH 16/16] [intel-hda] Don't memset or memcpy uncached DMA buffers
+
+The stream's buffer descriptor list and the CORB/RIRB page are mapped
+ZX_CACHE_POLICY_UNCACHED_DEVICE, which is Device memory on arm64. There,
+memset's DC ZVA always raises an alignment fault, and memcpy's wide or
+unaligned accesses can too. Releasing a ring buffer (from
+SetStreamFormat) memset the BDL, so on arm64 hardware the driver host
+crashed as soon as a client configured a stream, and the system
+rebooted. QEMU's TCG doesn't model the fault, so it only showed with
+hardware virtualization (HVF on an Apple Silicon Mac).
+
+Clear the BDL and copy RIRB entries with 32-bit volatile accesses.
+
+Test: arm64 build: no memset/memcpy calls left on these paths; x64 and
+      arm64 (TCG) still play sound through QEMU's intel-hda.
+Fixes: https://github.com/flamecoals/debian-on-fuchsia/issues/1
+---
+ .../audio/drivers/intel-hda/controller/intel-hda-irq.cc  | 9 ++++++++-
+ .../drivers/intel-hda/controller/intel-hda-stream.cc     | 7 ++++++-
+ 2 files changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/src/media/audio/drivers/intel-hda/controller/intel-hda-irq.cc b/src/media/audio/drivers/intel-hda/controller/intel-hda-irq.cc
+index a7d9801b03b..0a2cab42227 100644
+--- a/src/media/audio/drivers/intel-hda/controller/intel-hda-irq.cc
++++ b/src/media/audio/drivers/intel-hda/controller/intel-hda-irq.cc
+@@ -52,7 +52,14 @@ void IntelHDAController::SnapshotRIRB() {
+     unsigned int tmp_rd = (rirb_rd_ptr_ + 1) & rirb_mask_;
+     unsigned int todo = std::min(pending, (rirb_entry_count_ - tmp_rd));
+ 
+-    memcpy(rirb_snapshot_ + rirb_snapshot_cnt_, rirb_ + tmp_rd, sizeof(rirb_snapshot_[0]) * todo);
++    // The RIRB is mapped uncached, which is Device memory on arm64: copy it a
++    // 32-bit word at a time rather than with memcpy, whose wide or unaligned
++    // accesses can raise alignment faults on Device memory.
++    for (unsigned int i = 0; i < todo; i++) {
++      const volatile CodecResponse* src = rirb_ + tmp_rd + i;
++      rirb_snapshot_[rirb_snapshot_cnt_ + i].data = src->data;
++      rirb_snapshot_[rirb_snapshot_cnt_ + i].data_ex = src->data_ex;
++    }
+ 
+     rirb_rd_ptr_ = (rirb_rd_ptr_ + todo) & rirb_mask_;
+     rirb_snapshot_cnt_ += todo;
+diff --git a/src/media/audio/drivers/intel-hda/controller/intel-hda-stream.cc b/src/media/audio/drivers/intel-hda/controller/intel-hda-stream.cc
+index 769f5041542..25a88440438 100644
+--- a/src/media/audio/drivers/intel-hda/controller/intel-hda-stream.cc
++++ b/src/media/audio/drivers/intel-hda/controller/intel-hda-stream.cc
+@@ -646,7 +646,12 @@ void IntelHDAStream::handle_unknown_method(
+ 
+ void IntelHDAStream::ReleaseRingBufferLocked() {
+   pinned_ring_buffer_.Unpin();
+-  memset(bdl_cpu_mem_.start(), 0, bdl_cpu_mem_.size());
++  // The BDL is mapped uncached, which is Device memory on arm64, where memset's
++  // DC ZVA raises an alignment fault: clear it a word at a time instead.
++  volatile uint32_t* bdl = static_cast<volatile uint32_t*>(bdl_cpu_mem_.start());
++  for (size_t i = 0; i < bdl_cpu_mem_.size() / sizeof(uint32_t); i++) {
++    bdl[i] = 0;
++  }
+ }
+ 
+ }  // namespace intel_hda
+-- 
+2.56.1.839.g22a8290db9-goog
+

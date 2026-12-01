@@ -1,0 +1,309 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Subject: [PATCH 08/10] [netlink] Answer RTM_GETROUTE route lookups
+
+A non-dump RTM_GETROUTE request with an RTA_DST attribute asks which
+route packets to that address take (`ip route get ADDRESS`). Netlink
+ignored it, and sent nothing back unless NLM_F_ACK was set, so a client
+waiting for the RTM_NEWROUTE reply blocked forever.
+
+Firefox's HTTP/3 stack does exactly that: neqo uses the `mtu` crate to
+find the outgoing interface and its MTU for every new QUIC connection,
+with a blocking read on a NETLINK_ROUTE socket. Under Starnix the read
+never returned, which hung Firefox's socket thread: after the first
+page, no new navigation or download finished.
+
+Look the route up in netlink's copy of the routing table instead: the
+forwarding route with the longest matching prefix, then the lowest
+metric, preferring the main table. Like Linux, the reply describes a
+host route to the queried address (RTA_DST set to it, full prefix
+length) with the route's outgoing interface, gateway and metric. A
+destination no route reaches gets ENETUNREACH. Requests without RTA_DST
+keep the previous behavior.
+
+Test: netlink_test (new test_get_route_lookup cases); in a Debian
+container on Starnix, `ip route get 208.80.153.224` and
+`ip -6 route get 2620:0:860:ed1a::1` print the default route through
+the emulator's gateway, and Firefox ESR 140 loads one Wikipedia page
+after another with HTTP/3 enabled.
+
+---
+ .../network/netlink/src/netlink_packet.rs     |   1 +
+ .../network/netlink/src/protocol_family.rs    | 120 +++++++++++++++++-
+ .../network/netlink/src/routes.rs             |  75 +++++++++++
+ 3 files changed, 194 insertions(+), 2 deletions(-)
+
+diff --git a/src/connectivity/network/netlink/src/netlink_packet.rs b/src/connectivity/network/netlink/src/netlink_packet.rs
+index b4c824de151..d22a1f73b23 100644
+--- a/src/connectivity/network/netlink/src/netlink_packet.rs
++++ b/src/connectivity/network/netlink/src/netlink_packet.rs
+@@ -81,6 +81,7 @@ pub(crate) mod errno {
+         pub(crate) const EBUSY: Errno = Errno::new(libc::EBUSY).unwrap();
+         pub(crate) const EEXIST: Errno = Errno::new(libc::EEXIST).unwrap();
+         pub(crate) const EINVAL: Errno = Errno::new(libc::EINVAL).unwrap();
++        pub(crate) const ENETUNREACH: Errno = Errno::new(libc::ENETUNREACH).unwrap();
+         pub(crate) const ENODEV: Errno = Errno::new(libc::ENODEV).unwrap();
+         pub(crate) const ENOENT: Errno = Errno::new(libc::ENOENT).unwrap();
+         pub(crate) const ENOTSUP: Errno = Errno::new(libc::ENOTSUP).unwrap();
+diff --git a/src/connectivity/network/netlink/src/protocol_family.rs b/src/connectivity/network/netlink/src/protocol_family.rs
+index 01e7e821914..6c3cd42c727 100644
+--- a/src/connectivity/network/netlink/src/protocol_family.rs
++++ b/src/connectivity/network/netlink/src/protocol_family.rs
+@@ -138,7 +138,7 @@ pub mod route {
+     };
+     use netlink_packet_route::address::{AddressAttribute, AddressMessage};
+     use netlink_packet_route::link::{InfoKind, LinkAttribute, LinkFlags, LinkInfo, LinkMessage};
+-    use netlink_packet_route::route::{RouteAttribute, RouteMessage, RouteType};
++    use netlink_packet_route::route::{RouteAddress, RouteAttribute, RouteMessage, RouteType};
+     use netlink_packet_route::{AddressFamily, RouteNetlinkMessage};
+ 
+     use crate::client::AsyncWorkCompletionWaiter;
+@@ -1051,7 +1051,72 @@ pub mod route {
+                         )),
+                     }
+                 }
+-                // Non-dump GetRoute is not currently necessary for our use.
++                // A non-dump GetRoute looks up the route that packets to the
++                // `RTA_DST` address take, like `ip route get ADDRESS`. Firefox's
++                // HTTP/3 stack (neqo, through the `mtu` crate) asks this to find
++                // the outgoing interface and its MTU, and blocks reading the
++                // socket until the reply comes.
++                GetRoute(ref message)
++                    if !is_dump
++                        && message
++                            .attributes
++                            .iter()
++                            .any(|nla| matches!(nla, RouteAttribute::Destination(_))) =>
++                {
++                    let destination = message.attributes.iter().find_map(|nla| match nla {
++                        RouteAttribute::Destination(RouteAddress::Inet(addr)) => {
++                            Some(std::net::IpAddr::V4(*addr))
++                        }
++                        RouteAttribute::Destination(RouteAddress::Inet6(addr)) => {
++                            Some(std::net::IpAddr::V6(*addr))
++                        }
++                        _ => None,
++                    });
++                    let result = match (message.header.address_family, destination) {
++                        (AddressFamily::Inet, Some(addr @ std::net::IpAddr::V4(_))) => {
++                            process_routes_worker_request::<_, Ipv4>(
++                                unified_request_sink,
++                                client,
++                                req_header,
++                                routes::RouteRequestArgs::Get(routes::GetRouteArgs::Lookup(addr)),
++                            )
++                            .await
++                        }
++                        (AddressFamily::Inet6, Some(addr @ std::net::IpAddr::V6(_))) => {
++                            process_routes_worker_request::<_, Ipv6>(
++                                unified_request_sink,
++                                client,
++                                req_header,
++                                routes::RouteRequestArgs::Get(routes::GetRouteArgs::Lookup(addr)),
++                            )
++                            .await
++                        }
++                        (family, destination) => {
++                            log_debug!(
++                                "invalid route lookup (family {:?}, destination {:?}) from {}",
++                                family,
++                                destination,
++                                client,
++                            );
++                            client.send_unicast(netlink_packet::new_error(
++                                Err(Errno::EINVAL),
++                                req_header,
++                            ));
++                            return;
++                        }
++                    };
++                    match result {
++                        Ok(()) => {
++                            if expects_ack {
++                                client.send_unicast(netlink_packet::new_error(Ok(()), req_header))
++                            }
++                        }
++                        Err(e) => client.send_unicast(netlink_packet::new_error(
++                            Err(e.into_errno()),
++                            req_header,
++                        )),
++                    }
++                }
+                 GetRoute(ref message) if is_dump => {
+                     match message.header.address_family {
+                         AddressFamily::Unspec => {
+@@ -3455,6 +3520,57 @@ mod test {
+         )
+     }
+ 
++    /// Test RTM_GETROUTE route lookups (non-dump requests with `RTA_DST`).
++    #[test_case(
++        NLM_F_ACK,
++        AF_INET as u16,
++        std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1)),
++        Some(routes::GetRouteArgs::Lookup(std::net::IpAddr::V4(
++            std::net::Ipv4Addr::new(192, 0, 2, 1)))),
++        Some(ExpectedResponse::Ack); "af_inet_ack_flag")]
++    #[test_case(
++        0,
++        AF_INET6 as u16,
++        std::net::IpAddr::V6(std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
++        Some(routes::GetRouteArgs::Lookup(std::net::IpAddr::V6(
++            std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)))),
++        None; "af_inet6_no_flags")]
++    #[test_case(
++        NLM_F_ACK,
++        AF_INET as u16,
++        std::net::IpAddr::V6(std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
++        None,
++        Some(ExpectedResponse::Error(Errno::EINVAL)); "af_inet_with_v6_destination")]
++    #[fuchsia::test]
++    async fn test_get_route_lookup(
++        flags: u16,
++        family: u16,
++        destination: std::net::IpAddr,
++        expected_request_args: Option<routes::GetRouteArgs>,
++        expected_response: Option<ExpectedResponse>,
++    ) {
++        let header = header_with_flags(flags);
++        let route_message = {
++            let mut message = RouteMessage::default();
++            message.header.address_family = AddressFamily::from(family as u8);
++            message.attributes = vec![RouteAttribute::Destination(RouteAddress::from(destination))];
++            message
++        };
++
++        pretty_assertions::assert_eq!(
++            test_get_route_request(
++                family,
++                NetlinkMessage::new(
++                    header,
++                    NetlinkPayload::InnerMessage(RouteNetlinkMessage::GetRoute(route_message)),
++                ),
++                expected_request_args,
++            )
++            .await,
++            expected_sent_messages(expected_response, header)
++        )
++    }
++
+     /// Represents a single expected request, and the fake response.
+     #[derive(Debug)]
+     pub(crate) struct FakeRuleRequestResponse {
+diff --git a/src/connectivity/network/netlink/src/routes.rs b/src/connectivity/network/netlink/src/routes.rs
+index 4113f8902f9..81a2c830705 100644
+--- a/src/connectivity/network/netlink/src/routes.rs
++++ b/src/connectivity/network/netlink/src/routes.rs
+@@ -58,6 +58,9 @@ pub(crate) const MAIN_ROUTE_TABLE_INDEX: NetlinkRouteTableIndex =
+ #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+ pub(crate) enum GetRouteArgs {
+     Dump,
++    /// Look up the route for packets to this destination (a non-dump
++    /// RTM_GETROUTE with `RTA_DST`, as `ip route get` sends).
++    Lookup(std::net::IpAddr),
+ }
+ 
+ /// Arguments for an RTM_NEWROUTE unicast route.
+@@ -138,6 +141,8 @@ pub(crate) enum RequestError {
+     NotFound,
+     /// Interface present in request that was not recognized by Netstack.
+     UnrecognizedInterface,
++    /// No route reaches the destination of a route lookup.
++    NoRoute,
+     /// Unspecified error.
+     Unknown,
+ }
+@@ -148,6 +153,7 @@ impl RequestError {
+             RequestError::AlreadyExists => Errno::EEXIST,
+             RequestError::InvalidRequest => Errno::EINVAL,
+             RequestError::NotFound => Errno::ESRCH,
++            RequestError::NoRoute => Errno::ENETUNREACH,
+             RequestError::DeletionNotAllowed | RequestError::Unknown => Errno::ENOTSUP,
+             RequestError::UnrecognizedInterface => Errno::ENODEV,
+         }
+@@ -672,6 +678,64 @@ impl<I: fnet_routes_ext::FidlRouteIpExt + fnet_routes_ext::admin::FidlRouteAdmin
+         })
+     }
+ 
++    /// Finds the route that packets to `destination` take: the forwarding
++    /// route with the longest matching prefix, then the lowest metric. Like
++    /// Linux, the reply describes a host route to `destination` itself.
++    fn lookup_route(
++        &self,
++        route_tables: &RouteTableMap<I>,
++        destination: std::net::IpAddr,
++    ) -> Option<NetlinkRouteMessage> {
++        let destination_bytes = match destination {
++            std::net::IpAddr::V4(addr) => addr.octets().to_vec(),
++            std::net::IpAddr::V6(addr) => addr.octets().to_vec(),
++        };
++        let prefix_matches = |network: &[u8], prefix: u8| {
++            let prefix = usize::from(prefix);
++            network.len() == destination_bytes.len()
++                && network.iter().zip(destination_bytes.iter()).enumerate().all(|(i, (n, d))| {
++                    let bits = prefix.saturating_sub(i * 8).min(8);
++                    let mask = if bits == 0 { 0 } else { 0xffu8 << (8 - bits) };
++                    (n ^ d) & mask == 0
++                })
++        };
++        let (installed_route, table_index) = self
++            .fidl_route_map
++            .iter()
++            .flat_map(|(route, tables)| {
++                tables.iter().map(move |(fidl_table_id, props)| fnet_routes_ext::InstalledRoute {
++                    route: *route,
++                    table_id: *fidl_table_id,
++                    effective_properties: *props,
++                })
++            })
++            .filter(|installed_route| {
++                matches!(installed_route.route.action, fnet_routes_ext::RouteAction::Forward(_))
++                    && prefix_matches(
++                        installed_route.route.destination.network().bytes(),
++                        installed_route.route.destination.prefix(),
++                    )
++            })
++            .filter_map(|installed_route| {
++                let table_index = route_tables.get_netlink_id(&installed_route.table_id)?;
++                Some((installed_route, table_index))
++            })
++            .max_by_key(|(installed_route, table_index)| {
++                (
++                    installed_route.route.destination.prefix(),
++                    *table_index == MAIN_ROUTE_TABLE_INDEX,
++                    std::cmp::Reverse(installed_route.effective_properties.metric),
++                )
++            })?;
++        let NetlinkRouteMessage(mut message) =
++            NetlinkRouteMessage::optionally_from(installed_route, table_index)?;
++        message.header.destination_prefix_length =
++            u8::try_from(destination_bytes.len() * 8).expect("address length fits in u8");
++        message.attributes.retain(|nla| !matches!(nla, RouteAttribute::Destination(_)));
++        message.attributes.insert(0, RouteAttribute::Destination(RouteAddress::from(destination)));
++        Some(NetlinkRouteMessage(message))
++    }
++
+     /// Handles a [`Request`].
+     ///
+     /// Returns a [`PendingRouteRequest`] if a route was updated and the caller
+@@ -727,6 +791,17 @@ impl<I: fnet_routes_ext::FidlRouteIpExt + fnet_routes_ext::admin::FidlRouteAdmin
+                             });
+                         RequestHandled::Done(Ok(()), client, completer)
+                     }
++                    GetRouteArgs::Lookup(destination) => {
++                        let result = self
++                            .lookup_route(route_tables, destination)
++                            .map(|message| {
++                                client.send_unicast(
++                                    message.into_rtnl_new_route(sequence_number, false),
++                                )
++                            })
++                            .ok_or(RequestError::NoRoute);
++                        RequestHandled::Done(result, client, completer)
++                    }
+                 },
+                 RouteRequestArgs::New(args) => {
+                     match self.handle_new_route_request(route_tables, interfaces_proxy, args).await
+-- 
+2.56.1.839.g22a8290db9-goog
+

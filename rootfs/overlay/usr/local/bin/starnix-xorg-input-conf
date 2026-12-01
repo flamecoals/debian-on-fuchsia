@@ -1,0 +1,29 @@
+#!/bin/sh
+# Starnix has no udev, so Xorg cannot hotplug input devices. Write one evdev
+# InputDevice per /dev/input/event* node Starnix exposes (keyboard, mouse,
+# touch; their minors vary between Fuchsia versions and emulator engines).
+conf="${1:-/etc/X11/xorg.conf.d/50-starnix-input.conf}"
+mkdir -p "$(dirname "$conf")"
+: > "$conf"
+for dev in /dev/input/event*; do
+  [ -c "$dev" ] || continue
+  node="$(basename "$dev")"
+  name="$(cat "/sys/class/input/input${node#event}/name" 2>/dev/null || echo "$node")"
+  echo "[starnix-xorg-input-conf] $dev: $name"
+  printf 'Section "InputDevice"\n    Identifier "%s %s"\n    Driver "evdev"\n    Option "Device" "%s"\n    Option "GrabDevice" "false"\nEndSection\n\n' \
+    "$node" "$name" "$dev" >> "$conf"
+done
+# Reference every device from the layout so Xorg enables them without
+# AutoAddDevices.
+{
+  echo 'Section "ServerLayout"'
+  echo '    Identifier "Layout"'
+  echo '    Screen "Screen0"'
+  for dev in /dev/input/event*; do
+    [ -c "$dev" ] || continue
+    node="$(basename "$dev")"
+    name="$(cat "/sys/class/input/input${node#event}/name" 2>/dev/null || echo "$node")"
+    echo "    InputDevice \"$node $name\""
+  done
+  echo 'EndSection'
+} >> "$conf"

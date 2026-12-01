@@ -1,0 +1,173 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Subject: [PATCH 03/10] [starnix] Enable graphical container session
+
+To run an unmodified graphical Linux desktop (such as Xorg or Wayland
+inside a Debian container) on Fuchsia workbench, the container requires
+access to graphical presentation capabilities, framebuffer emulation,
+and proper PID 1 initialization without exiting when launched without
+a terminal.
+
+Route `fuchsia.element.GraphicalPresenter` from `workbench_session` and
+`session-manager` through `starnix_runner` down to the container shard,
+allowing Starnix's framebuffer module to create a graphical view via
+Flatland. Enable the `framebuffer`, `enable_suid`, and
+`ping_group_range` features on the `stardev` container package, and
+launch the container eagerly in workbench session.
+
+In `gen_docker_container`, conditionally propagate `default_command`
+to `program.init` only when it points to an explicit init binary
+(`/sbin/init`, `/lib/systemd/systemd`) or the GUI startup wrapper
+(`/usr/local/bin/starnix-gui-init`). This prevents interactive shells
+(like `/bin/bash` in stock Docker images) from being executed as PID 1
+without a TTY, allowing Starnix to fall back to `/container/init`.
+
+Ported to ToT (applied cleanly).
+
+Test: fx build //src/starnix/tools/gen_docker_container:tests
+Test: Booted graphical Debian X11 session in ffx emu
+---
+ src/starnix/containers/container.shard.cml    |  5 ++++
+ src/starnix/containers/stardev/BUILD.gn       |  7 ++++-
+ src/starnix/runner/meta/starnix_runner.cml    |  9 ++++++
+ .../runner/meta/starnix_runner.core_shard.cml |  7 +++++
+ .../tools/gen_docker_container/src/main.rs    | 30 +++++++++++++++++--
+ 5 files changed, 54 insertions(+), 4 deletions(-)
+
+diff --git a/src/starnix/containers/container.shard.cml b/src/starnix/containers/container.shard.cml
+index 78c3b0360b0..5612185cc95 100644
+--- a/src/starnix/containers/container.shard.cml
++++ b/src/starnix/containers/container.shard.cml
+@@ -33,6 +33,11 @@
+             from: "parent",
+             availability: "transitional",
+         },
++        {
++            protocol: [ "fuchsia.element.GraphicalPresenter" ],
++            from: "parent",
++            availability: "optional",
++        },
+     ],
+     offer: [
+         {
+diff --git a/src/starnix/containers/stardev/BUILD.gn b/src/starnix/containers/stardev/BUILD.gn
+index 1ba9efcef9e..0b6c4fd10ad 100644
+--- a/src/starnix/containers/stardev/BUILD.gn
++++ b/src/starnix/containers/stardev/BUILD.gn
+@@ -19,6 +19,11 @@ if (stardev_path != "") {
+   starnix_docker_container("pkg") {
+     input_path = stardev_path
+     package_name = "stardev"
+-    features = [ "rootfs_rw" ]
++    features = [
++      "enable_suid",
++      "framebuffer",
++      "ping_group_range:0,4294967294",
++      "rootfs_rw",
++    ]
+   }
+ }
+diff --git a/src/starnix/runner/meta/starnix_runner.cml b/src/starnix/runner/meta/starnix_runner.cml
+index f53ffa928fe..fed7128b7a5 100644
+--- a/src/starnix/runner/meta/starnix_runner.cml
++++ b/src/starnix/runner/meta/starnix_runner.cml
+@@ -174,6 +174,15 @@
+             to: [ "#kernels" ],
+             availability: "optional",
+         },
++        {
++            protocol: [ "fuchsia.element.GraphicalPresenter" ],
++            from: "parent",
++            to: [
++                "#kernels",
++                "#playground",
++            ],
++            availability: "optional",
++        },
+         {
+             protocol: [ "fuchsia.starnix.runner.Manager" ],
+             from: "self",
+diff --git a/src/starnix/runner/meta/starnix_runner.core_shard.cml b/src/starnix/runner/meta/starnix_runner.core_shard.cml
+index d08f133cb8a..af2f84bf532 100644
+--- a/src/starnix/runner/meta/starnix_runner.core_shard.cml
++++ b/src/starnix/runner/meta/starnix_runner.core_shard.cml
+@@ -21,6 +21,13 @@
+             dependency: "weak",
+             source_availability: "unknown",
+         },
++        {
++            protocol: [ "fuchsia.element.GraphicalPresenter" ],
++            from: "#session-manager",
++            to: "#starnix_runner",
++            dependency: "weak",
++            source_availability: "unknown",
++        },
+         {
+             protocol: [
+                 "fuchsia.net.interfaces.admin.Installer",
+diff --git a/src/starnix/tools/gen_docker_container/src/main.rs b/src/starnix/tools/gen_docker_container/src/main.rs
+index 339c0836974..61a165af583 100644
+--- a/src/starnix/tools/gen_docker_container/src/main.rs
++++ b/src/starnix/tools/gen_docker_container/src/main.rs
+@@ -8,6 +8,16 @@ use serde_json::json;
+ use std::fs::File;
+ use tar_img_extract::docker_archive::DockerArchive;
+ 
++/// Wrapper script inside graphical Starnix containers that launches the X11/Wayland
++/// display server on `/dev/fb0` before exec'ing `/container/init` as PID 1.
++const STARNIX_GUI_INIT_PATH: &str = "/usr/local/bin/starnix-gui-init";
++
++/// Standard Linux init binary path (typically symlinked to `/lib/systemd/systemd` or SysV init).
++const SBIN_INIT_PATH: &str = "/sbin/init";
++
++/// Direct path to the systemd init binary in Debian/Ubuntu images prior to `/usr`-merge symlinking.
++const SYSTEMD_INIT_PATH: &str = "/lib/systemd/systemd";
++
+ /// Generate a container manifest and default command manifest from a docker archive.
+ #[derive(FromArgs)]
+ struct Command {
+@@ -55,9 +65,22 @@ fn main() -> Result<()> {
+     features.push("container".to_string());
+     features.push("devtmpfs".to_string());
+ 
+-    let container_manifest = generate_container_manifest(&cmd.container_name, &mounts, &features);
++    // Most base OS Docker images (such as stock `debian:bookworm`) set `Cmd` to an interactive
++    // shell like `/bin/bash`. Running an interactive shell directly as the container's PID 1
++    // (`program.init`) without an attached TTY causes it to exit immediately on EOF, tearing
++    // down the container. Only forward `default_command` to `program.init` when it points to a
++    // dedicated PID 1 init binary or the Starnix GUI init wrapper; otherwise leave `program.init`
++    // empty so the Starnix runner falls back to `/container/init` (`default_init`).
++    let default_command = input_archive.default_command()?;
++    let init: Vec<&str> = match default_command.first().copied() {
++        Some(STARNIX_GUI_INIT_PATH | SBIN_INIT_PATH | SYSTEMD_INIT_PATH) => default_command.clone(),
++        _ => vec![],
++    };
++
++    let container_manifest =
++        generate_container_manifest(&cmd.container_name, &mounts, &features, &init);
+     let default_command_manifest =
+-        generate_default_command_cml(&input_archive.default_command()?, &input_archive.environ());
++        generate_default_command_cml(&default_command, &input_archive.environ());
+ 
+     std::fs::write(&cmd.container_manifest, container_manifest)?;
+     std::fs::write(&cmd.default_command_manifest, default_command_manifest)?;
+@@ -88,6 +111,7 @@ fn generate_container_manifest(
+     container_name: &str,
+     mounts: &[&str],
+     features: &[String],
++    init: &[&str],
+ ) -> Vec<u8> {
+     let cml = json!({
+         "include": [
+@@ -96,7 +120,7 @@ fn generate_container_manifest(
+         "program": {
+             "runner": "starnix",
+             "features": features,
+-            "init": [],
++            "init": init,
+             "kernel_cmdline": "",
+             "mounts": mounts,
+             "name": container_name,
+-- 
+2.56.1.839.g22a8290db9-goog
+

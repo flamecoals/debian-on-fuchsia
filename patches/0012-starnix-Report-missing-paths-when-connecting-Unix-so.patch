@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Subject: [PATCH 12/16] [starnix] Report missing paths when connecting Unix
+ sockets
+
+connect() to a Unix socket path that doesn't exist returned
+ECONNREFUSED; Linux returns the path lookup's error (ENOENT, ENOTDIR,
+ELOOP). PulseAudio tells a missing socket from a stale one by this
+error: on ECONNREFUSED it unlinks the path, fails with ENOENT, and
+doesn't start its native protocol.
+
+Test: pulseaudio --system in a Debian container starts and listens on
+      /run/pulse/native.
+---
+ src/starnix/kernel/core/vfs/socket/socket_unix.rs | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/src/starnix/kernel/core/vfs/socket/socket_unix.rs b/src/starnix/kernel/core/vfs/socket/socket_unix.rs
+index 89b6de077e1..82e2f3967b5 100644
+--- a/src/starnix/kernel/core/vfs/socket/socket_unix.rs
++++ b/src/starnix/kernel/core/vfs/socket/socket_unix.rs
+@@ -30,7 +30,7 @@ use ebpf_api::{
+ use starnix_logging::track_stub;
+ use starnix_sync::{LockDepGuard, LockDepMutex, UnixSocketInnerLock, allow_subclass};
+ use starnix_syscalls::{SUCCESS, SyscallArg, SyscallResult};
+-use starnix_uapi::errors::{EACCES, ECONNREFUSED, EINTR, EPERM, Errno};
++use starnix_uapi::errors::{EACCES, ECONNREFUSED, EINTR, ELOOP, ENOENT, ENOTDIR, EPERM, Errno};
+ use starnix_uapi::file_mode::Access;
+ use starnix_uapi::open_flags::OpenFlags;
+ use starnix_uapi::user_address::{UserAddress, UserRef};
+@@ -1263,8 +1263,14 @@ pub fn resolve_unix_socket_address(
+         let mut context = LookupContext::default();
+         let (parent, basename) =
+             current_task.lookup_parent_at(&mut context, FdNumber::AT_FDCWD, name)?;
++        // Like Linux, report a missing path as such (e.g. ENOENT): programs
++        // such as PulseAudio tell a stale socket from a missing one this way.
+         let name = parent.lookup_child(current_task, &mut context, basename).map_err(|errno| {
+-            if matches!(errno.code, EACCES | EPERM | EINTR) { errno } else { errno!(ECONNREFUSED) }
++            if matches!(errno.code, EACCES | EPERM | EINTR | ENOENT | ENOTDIR | ELOOP) {
++                errno
++            } else {
++                errno!(ECONNREFUSED)
++            }
+         })?;
+         name.check_access(current_task, AccessCheck::for_internal(Access::WRITE))?;
+         name.entry.node.bound_socket().map(|s| s.clone()).ok_or_else(|| errno!(ECONNREFUSED))
+-- 
+2.56.1.839.g22a8290db9-goog
+

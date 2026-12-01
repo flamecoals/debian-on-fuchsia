@@ -1,0 +1,1216 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Subject: [PATCH 01/10] [starnix] Support systemd init and console boot
+
+Add kernel primitives required by unmodified Debian userspace and
+systemd initialization:
+
+- Translate PID 0 writes on `cgroup.procs` to the calling task's PID,
+  and emit `IN_MODIFY` and `POLLPRI` notifications on `cgroup.events`
+  when a cgroup's populated or frozen state changes.
+- Support `CLONE_NEWNS` in `clone_task` and expose VFS mount IDs via
+  `statx` (`STATX_MNT_ID`) and `/proc/<pid>/fdinfo/<fd>` (`mnt_id:`).
+- Register `/dev/console` (5:1) in `devtmpfs` and implement `TIOCGSID`,
+  `TIOCGETD`, `TIOCEXCL`, `TIOCNXCL`, and `TIOCVHANGUP` in `devpts`.
+- Attach root `SCM_CREDENTIALS` on `BaseNetlinkSocket` reads when
+  `SO_PASSCRED` is enabled, accept standard `SOL_NETLINK` options in
+  `setsockopt`, and delegate socket state operations on
+  `AuditNetlinkSocket` to `NetlinkSocketInner`.
+
+Ported to ToT:
+- cgroup: `cgroup.events` notifications are plumbed through the
+  refactored `remove_process_from_child` / `move_process_into_cgroup`
+  helpers (which now also return the affected cgroups) and the new
+  `add_task` paths; `notify_events` is always called after the
+  pid-table and cgroup state locks are dropped. `thaw` keeps the ToT
+  early return for already-thawed cgroups.
+- `cgroup.procs`/`tasks` PID 0 handling already exists in ToT, so only
+  the tests are added.
+- `TIOCGSID` already exists in ToT (with stricter session checks), so
+  only `TIOCGETD`/`TIOCEXCL`/`TIOCNXCL`/`TIOCVHANGUP` are changed.
+  `/dev/console` is registered with `add_major_device` since the
+  TTY_ALT major is registered as a whole.
+- fdinfo `mnt_id` is emitted by the live-reading `FdInfoFile`.
+
+Test: fx test starnix-cgroupfs-tests starnix-devpts-tests
+Test: fx test starnix_core_tests
+Test: Booted upstream Debian bookworm container in ffx emu
+---
+ src/starnix/kernel/core/task/cgroup.rs        | 192 ++++++++++++++----
+ src/starnix/kernel/core/task/current_task.rs  |  22 +-
+ src/starnix/kernel/core/task/thread_group.rs  |   8 +-
+ src/starnix/kernel/core/vfs/fs_node.rs        |  12 +-
+ src/starnix/kernel/core/vfs/namespace.rs      |   5 +
+ .../kernel/core/vfs/socket/socket_netlink.rs  | 102 ++++++++--
+ src/starnix/kernel/core/vfs/syscalls.rs       |   2 +-
+ src/starnix/lib/starnix_uapi/src/device_id.rs |   1 +
+ src/starnix/modules/cgroupfs/directory.rs     |  15 +-
+ src/starnix/modules/cgroupfs/events.rs        |  14 +-
+ src/starnix/modules/cgroupfs/procs.rs         |  85 ++++++++
+ src/starnix/modules/devpts/lib.rs             | 162 ++++++++++++++-
+ src/starnix/modules/procfs/pid_directory.rs   |  12 +-
+ 13 files changed, 551 insertions(+), 81 deletions(-)
+
+diff --git a/src/starnix/kernel/core/task/cgroup.rs b/src/starnix/kernel/core/task/cgroup.rs
+index d82e4f6c3a7..88079bee24f 100644
+--- a/src/starnix/kernel/core/task/cgroup.rs
++++ b/src/starnix/kernel/core/task/cgroup.rs
+@@ -8,16 +8,20 @@
+ //! to a control group (for the duration of their lifetime).
+ 
+ use crate::signals::{SignalInfo, send_freeze_signal};
+-use crate::task::{Kernel, Pid, Task, TaskFlags, ThreadGroup, WaitQueue, Waiter};
+-use crate::vfs::{FsStr, FsString, PathBuilder};
++use crate::task::{
++    EventHandler, Kernel, Pid, Task, TaskFlags, ThreadGroup, WaitCanceler, WaitQueue, Waiter,
++};
++use crate::vfs::{FsNodeHandle, FsStr, FsString, PathBuilder, WeakFsNodeHandle};
+ use starnix_logging::{CATEGORY_STARNIX, log_warn, track_stub};
+ use starnix_sync::{
+     CgroupChildrenLock, CgroupPidTableLock, CgroupStateLock, CgroupV1Level, LockDepGuard,
+     LockDepMutex, allow_subclass,
+ };
+ use starnix_uapi::errors::Errno;
++use starnix_uapi::inotify_mask::InotifyMask;
+ use starnix_uapi::signals::SIGKILL;
+-use starnix_uapi::{errno, error};
++use starnix_uapi::vfs::FdEvents;
++use starnix_uapi::{errno, error, mode};
+ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_map, hash_map};
+ use std::ops::{Deref, DerefMut};
+ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+@@ -368,6 +372,19 @@ pub trait CgroupOps: Send + Sync + 'static {
+         enable: &BTreeSet<ControllerType>,
+         disable: &BTreeSet<ControllerType>,
+     ) -> Result<(), Errno>;
++
++    /// Associates the `cgroup.events` `FsNodeHandle` with this cgroup for `IN_MODIFY` notifications.
++    fn set_events_node(&self, _node: &FsNodeHandle) {}
++
++    /// Registers an asynchronous waiter for `cgroup.events` (`POLLPRI` / `POLLERR`) state changes.
++    fn wait_async_events(
++        &self,
++        _waiter: &Waiter,
++        _events: FdEvents,
++        _handler: EventHandler,
++    ) -> Option<WaitCanceler> {
++        None
++    }
+ }
+ 
+ /// `CgroupPidTable` contains the mapping of `ThreadGroup` (by pid) to non-root cgroup.
+@@ -422,12 +439,17 @@ impl CgroupPidTable {
+     }
+ 
+     /// Remove a `ThreadGroup` from the root cgroup pid table and from the cgroup it is in.
+-    pub fn remove_process(&mut self, pid: &Pid) {
++    ///
++    /// Returns the cgroup the process was removed from, if any, so that the caller can call
++    /// `Cgroup::notify_events` once all locks have been released.
++    pub fn remove_process(&mut self, pid: &Pid) -> Option<Arc<Cgroup>> {
+         if let Some(entry) = self.remove(pid) {
+             if let Some(cgroup) = entry.upgrade() {
+                 cgroup.state.lock().processes.remove(pid);
++                return Some(cgroup);
+             }
+         }
++        None
+     }
+ }
+ 
+@@ -513,20 +535,26 @@ impl CgroupRoot {
+             && !(self.is_cgroup2() && self.v1_cpuset_mounted.load(Ordering::Relaxed))
+     }
+ 
++    /// Removes `thread_group` from the child cgroup it is in, if any.
++    ///
++    /// Returns the locked `pid_table` and the child cgroup the process was removed from. Callers
++    /// must call `Cgroup::notify_events` on the returned cgroup after dropping `pid_table`.
+     fn remove_process_from_child(
+         &self,
+         thread_group: &ThreadGroup,
+-    ) -> Result<LockDepGuard<'_, CgroupPidTable>, Errno> {
++    ) -> Result<(LockDepGuard<'_, CgroupPidTable>, Option<CgroupHandle>), Errno> {
+         let mut pid_table = self.pid_table.lock();
++        let mut removed_cgroup = None;
+         // If the process is currently in a child cgroup, we must remove it from that cgroup's
+         // tracking. If it's not in the pid table, it is already implicitly in the root cgroup,
+         // so adding it to root is a no-op.
+         if let Some(entry) = pid_table.remove(&thread_group.leader) {
+             if let Some(cgroup) = entry.upgrade() {
+                 cgroup.state.lock().remove_process(thread_group)?;
++                removed_cgroup = Some(cgroup);
+             }
+         }
+-        Ok(pid_table)
++        Ok((pid_table, removed_cgroup))
+     }
+ 
+     fn get_next_id(&self) -> u64 {
+@@ -555,7 +583,7 @@ impl CgroupOps for CgroupRoot {
+         // Update `pid_table` and each task's `cpuset_path` under the `pid_table` lock so
+         // concurrent migrations cannot leave `pid_table` and `cpuset_path` out of sync, then
+         // drop `pid_table` before making synchronous FIDL calls in `sync_task_scheduler_role`.
+-        let pid_table = self.remove_process_from_child(thread_group)?;
++        let (pid_table, removed_cgroup) = self.remove_process_from_child(thread_group)?;
+ 
+         if self.tracks_cpuset() {
+             let tasks = thread_group.read().tasks();
+@@ -565,6 +593,13 @@ impl CgroupOps for CgroupRoot {
+             for task in tasks_to_sync {
+                 sync_task_scheduler_role(&task);
+             }
++        } else {
++            drop(pid_table);
++        }
++
++        // Notify `cgroup.events` watchers only after all cgroup locks have been released.
++        if let Some(cgroup) = removed_cgroup {
++            cgroup.notify_events();
+         }
+ 
+         Ok(())
+@@ -574,8 +609,10 @@ impl CgroupOps for CgroupRoot {
+         // TODO(https://fxbug.dev/401298305): Track cgroup membership per thread rather than per
+         // thread group.
+         if self.tracks_cpuset() {
++            let mut removed_cgroup = None;
+             let changed = if task.is_leader() {
+-                let _pid_table = self.remove_process_from_child(task.thread_group())?;
++                let (_pid_table, cgroup) = self.remove_process_from_child(task.thread_group())?;
++                removed_cgroup = cgroup;
+                 set_task_cpuset_path(task, "/")
+             } else {
+                 set_task_cpuset_path(task, "/")
+@@ -583,6 +620,9 @@ impl CgroupOps for CgroupRoot {
+             if changed {
+                 sync_task_scheduler_role(task);
+             }
++            if let Some(cgroup) = removed_cgroup {
++                cgroup.notify_events();
++            }
+             return Ok(());
+         }
+         self.add_process(task.thread_group())
+@@ -808,6 +848,12 @@ struct CgroupState {
+     /// Wait queue to thaw all blocked tasks in this cgroup.
+     wait_queue: WaitQueue,
+ 
++    /// Weak reference to the `cgroup.events` node for `IN_MODIFY` notifications.
++    events_node: Option<WeakFsNodeHandle>,
++
++    /// Wait queue for `poll`/`epoll` (`POLLPRI`) on `cgroup.events`.
++    events_waiters: WaitQueue,
++
+     /// Controllers enabled in the parent's `cgroup.subtree_control` and available to this cgroup
+     /// in `cgroup.controllers`.
+     available_controllers: BTreeSet<ControllerType>,
+@@ -1071,6 +1117,8 @@ impl Cgroup {
+                 processes: Default::default(),
+                 deleted: false,
+                 wait_queue: Default::default(),
++                events_node: None,
++                events_waiters: Default::default(),
+                 available_controllers: Default::default(),
+                 controllers,
+             }),
+@@ -1078,6 +1126,24 @@ impl Cgroup {
+         })
+     }
+ 
++    /// Notifies `cgroup.events` watchers (`IN_MODIFY` and `POLLPRI`) on this cgroup and its
++    /// ancestors. Must be called without holding `PidTableLock`, `CgroupPidTableLock`, or
++    /// `CgroupStateLock`.
++    pub fn notify_events(&self) {
++        let mut current = self.weak_self.upgrade();
++        while let Some(cgroup) = current {
++            let events_node = {
++                let state = cgroup.state.lock();
++                state.events_waiters.notify_fd_events(FdEvents::POLLPRI | FdEvents::POLLERR);
++                state.events_node.as_ref().and_then(Weak::upgrade)
++            };
++            if let Some(node) = events_node {
++                node.notify(InotifyMask::MODIFY, 0, Default::default(), mode!(IFREG, 0o444), false);
++            }
++            current = cgroup.parent().ok().flatten();
++        }
++    }
++
+     pub fn name(&self) -> &FsStr {
+         self.name.as_ref()
+     }
+@@ -1108,12 +1174,18 @@ impl Cgroup {
+         std::str::from_utf8(&bytes).ok().map(|s| s.to_string())
+     }
+ 
++    /// Moves `thread_group` into this cgroup.
++    ///
++    /// Returns the locked `pid_table`, and whether membership changed together with the cgroup
++    /// the process was moved out of (if any). Callers must call `Cgroup::notify_events` on the
++    /// affected cgroups after dropping `pid_table`.
+     fn move_process_into_cgroup<'a>(
+         &self,
+         root: &'a CgroupRoot,
+         thread_group: &ThreadGroup,
+-    ) -> Result<LockDepGuard<'a, CgroupPidTable>, Errno> {
++    ) -> Result<(LockDepGuard<'a, CgroupPidTable>, Option<MembershipChange>), Errno> {
+         let mut pid_table = root.pid_table.lock();
++        let mut change = None;
+         match pid_table.entry(thread_group.leader.clone()) {
+             hash_map::Entry::Occupied(mut entry) => {
+                 // Check if thread_group is already in the current cgroup. Linux does not return an
+@@ -1122,28 +1194,50 @@ impl Cgroup {
+                     // If thread_group is in another cgroup, we need to remove it first.
+                     track_stub!(TODO("https://fxbug.dev/383374687"), "check permissions");
+                     self.state.lock().can_add_process()?;
+-                    if let Some(other_cgroup) = entry.get().upgrade() {
++                    let other_cgroup = entry.get().upgrade();
++                    if let Some(other_cgroup) = &other_cgroup {
+                         other_cgroup.state.lock().remove_process(thread_group)?;
+                     }
+ 
+                     if let Err(e) = self.state.lock().add_process(thread_group) {
+-                        if let Some(other_cgroup) = entry.get().upgrade() {
++                        if let Some(other_cgroup) = &other_cgroup {
+                             let _ = other_cgroup.state.lock().add_process(thread_group);
+                         }
+                         return Err(e);
+                     }
+                     entry.insert(self.weak_self.clone());
++                    change = Some(MembershipChange { previous: other_cgroup });
+                 }
+             }
+             hash_map::Entry::Vacant(entry) => {
+                 self.state.lock().add_process(thread_group)?;
+                 entry.insert(self.weak_self.clone());
++                change = Some(MembershipChange { previous: None });
++            }
++        }
++        Ok((pid_table, change))
++    }
++
++    /// Notifies `cgroup.events` watchers of a membership change returned by
++    /// `move_process_into_cgroup`. Must be called without holding cgroup locks.
++    fn notify_membership_change(&self, change: Option<MembershipChange>) {
++        if let Some(MembershipChange { previous }) = change {
++            if let Some(previous) = previous {
++                previous.notify_events();
+             }
++            self.notify_events();
+         }
+-        Ok(pid_table)
+     }
+ }
+ 
++/// Describes a successful migration of a process into a `Cgroup`.
++struct MembershipChange {
++    /// The cgroup the process was moved out of, `None` if it was in the root cgroup.
++    previous: Option<CgroupHandle>,
++}
++
++impl Cgroup {}
++
+ impl CgroupOps for Cgroup {
+     fn id(&self) -> u64 {
+         self.id
+@@ -1154,7 +1248,7 @@ impl CgroupOps for Cgroup {
+         // Update `pid_table` and each task's `cpuset_path` under the `pid_table` lock so
+         // concurrent migrations cannot leave `pid_table` and `cpuset_path` out of sync, then
+         // drop `pid_table` before making synchronous FIDL calls in `sync_task_scheduler_role`.
+-        let pid_table = self.move_process_into_cgroup(&root, thread_group)?;
++        let (pid_table, change) = self.move_process_into_cgroup(&root, thread_group)?;
+ 
+         if let Some(cpuset_path) = self.cpuset_path(&root) {
+             let tasks = thread_group.read().tasks();
+@@ -1164,8 +1258,13 @@ impl CgroupOps for Cgroup {
+             for task in tasks_to_sync {
+                 sync_task_scheduler_role(&task);
+             }
++        } else {
++            drop(pid_table);
+         }
+ 
++        // Notify `cgroup.events` watchers only after all cgroup locks have been released.
++        self.notify_membership_change(change);
++
+         Ok(())
+     }
+ 
+@@ -1174,8 +1273,11 @@ impl CgroupOps for Cgroup {
+         // rather than per thread group.
+         let root = self.root()?;
+         if let Some(cpuset_path) = self.cpuset_path(&root) {
++            let mut change = None;
+             let changed = if task.is_leader() {
+-                let _pid_table = self.move_process_into_cgroup(&root, task.thread_group())?;
++                let (_pid_table, membership_change) =
++                    self.move_process_into_cgroup(&root, task.thread_group())?;
++                change = membership_change;
+                 set_task_cpuset_path(task, &cpuset_path)
+             } else {
+                 self.state.lock().can_add_process()?;
+@@ -1184,6 +1286,7 @@ impl CgroupOps for Cgroup {
+             if changed {
+                 sync_task_scheduler_role(task);
+             }
++            self.notify_membership_change(change);
+             return Ok(());
+         }
+         self.add_process(task.thread_group())
+@@ -1287,6 +1390,19 @@ impl CgroupOps for Cgroup {
+         Ok(state.children.subtree_control.clone())
+     }
+ 
++    fn set_events_node(&self, node: &FsNodeHandle) {
++        self.state.lock().events_node = Some(Arc::downgrade(node));
++    }
++
++    fn wait_async_events(
++        &self,
++        waiter: &Waiter,
++        events: FdEvents,
++        handler: EventHandler,
++    ) -> Option<WaitCanceler> {
++        Some(self.state.lock().events_waiters.wait_async_fd_events(waiter, events, handler))
++    }
++
+     fn update_subtree_control(
+         &self,
+         enable: &BTreeSet<ControllerType>,
+@@ -1337,32 +1453,40 @@ impl FreezerOps for Cgroup {
+ 
+     fn freeze(&self) {
+         fuchsia_trace::duration!(CATEGORY_STARNIX, "CgroupFreeze");
+-        let mut state = self.state.lock();
+-        let inherited_freezer_state =
+-            state.freezer().map(|f| f.inherited_freezer_state).unwrap_or_default();
+-        state.propagate_freeze(inherited_freezer_state);
+-        if let Some(freezer) = state.freezer_mut() {
+-            freezer.self_freezer_state = FreezerState::Frozen;
++        {
++            let mut state = self.state.lock();
++            let inherited_freezer_state =
++                state.freezer().map(|f| f.inherited_freezer_state).unwrap_or_default();
++            state.propagate_freeze(inherited_freezer_state);
++            if let Some(freezer) = state.freezer_mut() {
++                freezer.self_freezer_state = FreezerState::Frozen;
++            }
+         }
++        // `cgroup.events` reports the `frozen` state; notify watchers without holding locks.
++        self.notify_events();
+     }
+ 
+     fn thaw(&self) {
+         fuchsia_trace::duration!(CATEGORY_STARNIX, "CgroupThaw");
+-        let mut state = self.state.lock();
+-        // Capture the effective state before updating `self_freezer_state`, since
+-        // `propagate_thaw()` relies on the new self state to compute the effective state.
+-        let prev_effective_freezer_state = state.get_effective_freezer_state();
+-        if let Some(freezer) = state.freezer_mut() {
+-            freezer.self_freezer_state = FreezerState::Thawed;
+-        }
+-        // Already effectively thawed: descendants already hold a Thawed inherited state and
+-        // no frozen interval is open, so there is nothing to account for or propagate.
+-        if prev_effective_freezer_state == FreezerState::Thawed {
+-            return;
++        {
++            let mut state = self.state.lock();
++            // Capture the effective state before updating `self_freezer_state`, since
++            // `propagate_thaw()` relies on the new self state to compute the effective state.
++            let prev_effective_freezer_state = state.get_effective_freezer_state();
++            if let Some(freezer) = state.freezer_mut() {
++                freezer.self_freezer_state = FreezerState::Thawed;
++            }
++            // Already effectively thawed: descendants already hold a Thawed inherited state and
++            // no frozen interval is open, so there is nothing to account for or propagate.
++            if prev_effective_freezer_state == FreezerState::Thawed {
++                return;
++            }
++            let inherited_freezer_state =
++                state.freezer().map(|f| f.inherited_freezer_state).unwrap_or_default();
++            state.propagate_thaw(inherited_freezer_state);
+         }
+-        let inherited_freezer_state =
+-            state.freezer().map(|f| f.inherited_freezer_state).unwrap_or_default();
+-        state.propagate_thaw(inherited_freezer_state);
++        // `cgroup.events` reports the `frozen` state; notify watchers without holding locks.
++        self.notify_events();
+     }
+ }
+ 
+diff --git a/src/starnix/kernel/core/task/current_task.rs b/src/starnix/kernel/core/task/current_task.rs
+index a5aeaa61309..0aafbbcfbe3 100644
+--- a/src/starnix/kernel/core/task/current_task.rs
++++ b/src/starnix/kernel/core/task/current_task.rs
+@@ -52,11 +52,11 @@ use starnix_uapi::user_address::{ArchSpecific, UserAddress, UserRef};
+ use starnix_uapi::vfs::ResolveFlags;
+ use starnix_uapi::{
+     CLONE_CHILD_CLEARTID, CLONE_CHILD_SETTID, CLONE_CLEAR_SIGHAND, CLONE_FILES, CLONE_FS,
+-    CLONE_INTO_CGROUP, CLONE_NEWUTS, CLONE_PARENT, CLONE_PARENT_SETTID, CLONE_PTRACE, CLONE_SETTLS,
+-    CLONE_SIGHAND, CLONE_SYSVSEM, CLONE_THREAD, CLONE_VFORK, CLONE_VM, FUTEX_OWNER_DIED,
+-    FUTEX_TID_MASK, ROBUST_LIST_LIMIT, SECCOMP_FILTER_FLAG_LOG, SECCOMP_FILTER_FLAG_NEW_LISTENER,
+-    SECCOMP_FILTER_FLAG_TSYNC, SECCOMP_FILTER_FLAG_TSYNC_ESRCH, errno, error,
+-    from_status_like_fdio, pid_t, sock_filter, ucred,
++    CLONE_INTO_CGROUP, CLONE_NEWNS, CLONE_NEWUTS, CLONE_PARENT, CLONE_PARENT_SETTID, CLONE_PTRACE,
++    CLONE_SETTLS, CLONE_SIGHAND, CLONE_SYSVSEM, CLONE_THREAD, CLONE_VFORK, CLONE_VM,
++    FUTEX_OWNER_DIED, FUTEX_TID_MASK, ROBUST_LIST_LIMIT, SECCOMP_FILTER_FLAG_LOG,
++    SECCOMP_FILTER_FLAG_NEW_LISTENER, SECCOMP_FILTER_FLAG_TSYNC, SECCOMP_FILTER_FLAG_TSYNC_ESRCH,
++    errno, error, from_status_like_fdio, pid_t, sock_filter, ucred,
+ };
+ use std::cell::{Ref, RefCell};
+ use std::collections::VecDeque;
+@@ -1676,6 +1676,7 @@ impl CurrentTask {
+             | CLONE_CHILD_CLEARTID
+             | CLONE_CHILD_SETTID
+             | CLONE_VFORK
++            | CLONE_NEWNS
+             | CLONE_NEWUTS
+             | CLONE_PTRACE) as u64)
+             | CLONE_CLEAR_SIGHAND;
+@@ -1701,6 +1702,7 @@ impl CurrentTask {
+         let clone_vm = flags & (CLONE_VM as u64) != 0;
+         let clone_sighand = flags & (CLONE_SIGHAND as u64) != 0;
+         let clone_vfork = flags & (CLONE_VFORK as u64) != 0;
++        let clone_newns = flags & (CLONE_NEWNS as u64) != 0;
+         let clone_newuts = flags & (CLONE_NEWUTS as u64) != 0;
+         let clone_into_cgroup = flags & CLONE_INTO_CGROUP != 0;
+         let clone_clear_sighand = flags & (CLONE_CLEAR_SIGHAND as u64) != 0;
+@@ -1726,6 +1728,9 @@ impl CurrentTask {
+         if clone_thread && !clone_sighand {
+             return error!(EINVAL);
+         }
++        if clone_newns && clone_fs {
++            return error!(EINVAL);
++        }
+ 
+         if clone_pidfd && clone_thread {
+             return error!(EINVAL);
+@@ -1771,7 +1776,14 @@ impl CurrentTask {
+             return error!(ENOSYS);
+         }
+ 
++        if clone_newns {
++            security::check_task_capable(self, CAP_SYS_ADMIN)?;
++        }
++
+         let fs = if clone_fs { self.fs() } else { self.fs().fork() };
++        if clone_newns {
++            fs.unshare_namespace();
++        }
+         let files = if clone_files {
+             self.running_state().share_files()
+         } else {
+diff --git a/src/starnix/kernel/core/task/thread_group.rs b/src/starnix/kernel/core/task/thread_group.rs
+index 1832285592d..01e50841ced 100644
+--- a/src/starnix/kernel/core/task/thread_group.rs
++++ b/src/starnix/kernel/core/task/thread_group.rs
+@@ -942,7 +942,8 @@ impl ThreadGroup {
+             // Remove the process from the cgroup2 pid table after TG lock is dropped.
+             // This function will hold the CgroupState lock which should be before the TG lock. See
+             // more in lock_cgroup2_pid_table comments.
+-            self.kernel.cgroups.lock_cgroup2_pid_table().remove_process(&self.leader);
++            let removed_cgroup =
++                self.kernel.cgroups.lock_cgroup2_pid_table().remove_process(&self.leader);
+ 
+             self.detach_ptracees(&mut pids);
+ 
+@@ -1079,6 +1080,11 @@ impl ThreadGroup {
+             self.kill_orphaned_pgrp(&pids, parent_tg.as_deref(), Some(self));
+ 
+             self.write().set_exited();
++            std::mem::drop(pids);
++
++            if let Some(cgroup) = removed_cgroup {
++                cgroup.notify_events();
++            }
+         } else {
+             pids.remove_task(&task.tid);
+             // From <https://man7.org/linux/man-pages/man2/PR_SET_PDEATHSIG.2const.html>:
+diff --git a/src/starnix/kernel/core/vfs/fs_node.rs b/src/starnix/kernel/core/vfs/fs_node.rs
+index 94bf5980201..22a4273633b 100644
+--- a/src/starnix/kernel/core/vfs/fs_node.rs
++++ b/src/starnix/kernel/core/vfs/fs_node.rs
+@@ -54,9 +54,9 @@ use starnix_uapi::{
+     FALLOC_FL_COLLAPSE_RANGE, FALLOC_FL_INSERT_RANGE, FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE,
+     FALLOC_FL_UNSHARE_RANGE, FALLOC_FL_ZERO_RANGE, LOCK_EX, LOCK_NB, LOCK_SH, LOCK_UN,
+     STATX__RESERVED, STATX_ATIME, STATX_ATTR_VERITY, STATX_BASIC_STATS, STATX_BLOCKS, STATX_CTIME,
+-    STATX_GID, STATX_INO, STATX_MTIME, STATX_NLINK, STATX_SIZE, STATX_UID, XATTR_NAME_CAPS,
+-    XATTR_USER_PREFIX, errno, error, fsverity_descriptor, gid_t, ino_t, statx, statx_timestamp,
+-    timespec, uapi, uid_t,
++    STATX_GID, STATX_INO, STATX_MNT_ID, STATX_MTIME, STATX_NLINK, STATX_SIZE, STATX_UID,
++    XATTR_NAME_CAPS, XATTR_USER_PREFIX, errno, error, fsverity_descriptor, gid_t, ino_t, statx,
++    statx_timestamp, timespec, uapi, uid_t,
+ };
+ use std::sync::atomic::{AtomicU32, Ordering};
+ use std::sync::{Arc, OnceLock, Weak};
+@@ -2347,6 +2347,7 @@ impl FsNode {
+     pub fn statx(
+         &self,
+         current_task: &CurrentTask,
++        mount: &MountInfo,
+         flags: StatxFlags,
+         mask: u32,
+     ) -> Result<statx, Errno> {
+@@ -2359,7 +2360,7 @@ impl FsNode {
+         }
+ 
+         track_stub!(TODO("https://fxbug.dev/302594110"), "statx attributes");
+-        let stx_mnt_id = 0;
++        let stx_mnt_id = mount.id();
+         let mut stx_attributes = 0;
+         let stx_attributes_mask = STATX_ATTR_VERITY as u64;
+ 
+@@ -2377,7 +2378,8 @@ impl FsNode {
+                 | STATX_INO
+                 | STATX_SIZE
+                 | STATX_BLOCKS
+-                | STATX_BASIC_STATS,
++                | STATX_BASIC_STATS
++                | STATX_MNT_ID,
+             stx_blksize: info.blksize.try_into().map_err(|_| errno!(EINVAL))?,
+             stx_attributes,
+             stx_nlink: info.link_count.try_into().map_err(|_| errno!(EINVAL))?,
+diff --git a/src/starnix/kernel/core/vfs/namespace.rs b/src/starnix/kernel/core/vfs/namespace.rs
+index d4d19b93567..c969847026e 100644
+--- a/src/starnix/kernel/core/vfs/namespace.rs
++++ b/src/starnix/kernel/core/vfs/namespace.rs
+@@ -318,6 +318,11 @@ impl MountInfo {
+         None.into()
+     }
+ 
++    /// Returns the unique mount identifier for this mount, or `0` if detached.
++    pub fn id(&self) -> u64 {
++        self.handle.as_ref().map_or(0, |handle| handle.id)
++    }
++
+     /// The mount flags of the represented mount.
+     pub fn flags(&self) -> MountFlags {
+         if let Some(handle) = &self.handle {
+diff --git a/src/starnix/kernel/core/vfs/socket/socket_netlink.rs b/src/starnix/kernel/core/vfs/socket/socket_netlink.rs
+index 4a1d9964aa9..9dea117674f 100644
+--- a/src/starnix/kernel/core/vfs/socket/socket_netlink.rs
++++ b/src/starnix/kernel/core/vfs/socket/socket_netlink.rs
+@@ -7,7 +7,10 @@ use crate::vfs::socket::{SockOptValue, SocketDomain};
+ use futures::channel::mpsc::{
+     UnboundedReceiver, UnboundedSender, {self},
+ };
+-use linux_uapi::{AUDIT_GET, NETLINK_GET_STRICT_CHK, audit_status};
++use linux_uapi::{
++    AUDIT_GET, NETLINK_BROADCAST_ERROR, NETLINK_CAP_ACK, NETLINK_EXT_ACK, NETLINK_GET_STRICT_CHK,
++    NETLINK_LISTEN_ALL_NSID, NETLINK_NO_ENOBUFS, NETLINK_PKTINFO, audit_status,
++};
+ use netlink::messaging::{
+     AccessControl, MessageWithPermission, NetlinkContext, NetlinkMessageWithCreds, Permission,
+     Sender, UnparsedNetlinkMessage,
+@@ -303,7 +306,8 @@ impl NetlinkSocketInner {
+         }
+         if self.passcred {
+             track_stub!(TODO("https://fxbug.dev/297373991"), "SCM_CREDENTIALS/SO_PASSCRED");
+-            info.ancillary_data.push(AncillaryData::Unix(UnixControlData::unknown_creds()));
++            info.ancillary_data
++                .push(AncillaryData::Unix(UnixControlData::Credentials(Default::default())));
+         }
+ 
+         Ok(info)
+@@ -447,6 +451,16 @@ impl NetlinkSocketInner {
+                     let strict_chk: u32 = optval.read(current_task)?;
+                     self.strict_chk = strict_chk != 0;
+                 }
++                NETLINK_ADD_MEMBERSHIP
++                | NETLINK_DROP_MEMBERSHIP
++                | NETLINK_PKTINFO
++                | NETLINK_BROADCAST_ERROR
++                | NETLINK_NO_ENOBUFS
++                | NETLINK_LISTEN_ALL_NSID
++                | NETLINK_CAP_ACK
++                | NETLINK_EXT_ACK => {
++                    let _: u32 = optval.read(current_task)?;
++                }
+                 _ => return error!(ENOSYS),
+             },
+             _ => return error!(ENOSYS),
+@@ -1766,6 +1780,7 @@ impl AuditNetlinkClient {
+ pub struct AuditNetlinkSocket {
+     /// Reference to the `AuditNetlinkClient` associated with self.
+     audit_client: Arc<AuditNetlinkClient>,
++    inner: LockDepMutex<NetlinkSocketInner, NetlinkSocketInnerLock>,
+ }
+ 
+ impl AuditNetlinkSocket {
+@@ -1773,7 +1788,10 @@ impl AuditNetlinkSocket {
+         if kernel.audit_logger().is_disabled() {
+             return error!(EPROTONOSUPPORT);
+         }
+-        Ok(Self { audit_client: Arc::new(AuditNetlinkClient::new(kernel.audit_logger())) })
++        Ok(Self {
++            audit_client: Arc::new(AuditNetlinkClient::new(kernel.audit_logger())),
++            inner: NetlinkSocketInner::new(NetlinkFamily::Audit).into(),
++        })
+     }
+ }
+ 
+@@ -1862,10 +1880,10 @@ impl SocketOps for AuditNetlinkSocket {
+     fn connect(
+         &self,
+         _socket: &SocketHandle,
+-        _current_task: &CurrentTask,
+-        _peer: SocketPeer,
++        current_task: &CurrentTask,
++        peer: SocketPeer,
+     ) -> Result<(), Errno> {
+-        error!(EOPNOTSUPP)
++        self.inner.lock().connect(current_task, peer)
+     }
+ 
+     fn listen(&self, _socket: &Socket, _backlog: i32, _credentials: ucred) -> Result<(), Errno> {
+@@ -1879,40 +1897,40 @@ impl SocketOps for AuditNetlinkSocket {
+     fn bind(
+         &self,
+         _socket: &Socket,
+-        _current_task: &CurrentTask,
+-        _socket_address: SocketAddress,
++        current_task: &CurrentTask,
++        socket_address: SocketAddress,
+     ) -> Result<(), Errno> {
+-        error!(EOPNOTSUPP)
++        self.inner.lock().bind(current_task, socket_address)
+     }
+ 
+     fn getsockname(&self, _socket: &Socket) -> Result<SocketAddress, Errno> {
+-        error!(EOPNOTSUPP)
++        self.inner.lock().getsockname()
+     }
+ 
+     fn getpeername(&self, _socket: &Socket) -> Result<SocketAddress, Errno> {
+-        error!(EOPNOTSUPP)
++        self.inner.lock().getpeername()
+     }
+ 
+     fn getsockopt(
+         &self,
+         _socket: &Socket,
+         _current_task: &CurrentTask,
+-        _level: u32,
+-        _optname: u32,
++        level: u32,
++        optname: u32,
+         _optlen: u32,
+     ) -> Result<Vec<u8>, Errno> {
+-        error!(EOPNOTSUPP)
++        self.inner.lock().getsockopt(level, optname)
+     }
+ 
+     fn setsockopt(
+         &self,
+         _socket: &Socket,
+-        _current_task: &CurrentTask,
+-        _level: u32,
+-        _optname: u32,
+-        _optval: SockOptValue,
++        current_task: &CurrentTask,
++        level: u32,
++        optname: u32,
++        optval: SockOptValue,
+     ) -> Result<(), Errno> {
+-        error!(EOPNOTSUPP)
++        self.inner.lock().setsockopt(current_task, level, optname, optval)
+     }
+ }
+ 
+@@ -2031,4 +2049,50 @@ mod tests {
+         })
+         .await;
+     }
++
++    #[::fuchsia::test]
++    async fn test_netlink_passcred_and_sol_netlink_opts() {
++        crate::testing::spawn_kernel_and_run(async |current_task| {
++            let mut socket = NetlinkSocketInner::new(NetlinkFamily::KobjectUevent);
++            socket
++                .setsockopt(current_task, SOL_SOCKET, SO_PASSCRED, sock_opt_value(1))
++                .expect("SO_PASSCRED should succeed");
++            for opt in [
++                NETLINK_ADD_MEMBERSHIP,
++                NETLINK_DROP_MEMBERSHIP,
++                NETLINK_PKTINFO,
++                NETLINK_BROADCAST_ERROR,
++                NETLINK_NO_ENOBUFS,
++                NETLINK_LISTEN_ALL_NSID,
++                NETLINK_CAP_ACK,
++                NETLINK_EXT_ACK,
++            ] {
++                socket
++                    .setsockopt(current_task, SOL_NETLINK, opt, sock_opt_value(1))
++                    .expect("SOL_NETLINK option should succeed");
++            }
++
++            let mut ancillary = vec![];
++            socket
++                .write_to_queue(
++                    &mut VecInputBuffer::new(b"add@/devices/virtual"),
++                    Some(NetlinkAddress { pid: 0, groups: 1 }),
++                    &mut ancillary,
++                )
++                .expect("write_to_queue");
++
++            let mut out = crate::vfs::buffers::VecOutputBuffer::new(64);
++            let info =
++                socket.read_datagram(&mut out, SocketMessageFlags::empty()).expect("read_datagram");
++            assert_eq!(
++                info.ancillary_data,
++                vec![AncillaryData::Unix(UnixControlData::Credentials(ucred {
++                    pid: 0,
++                    uid: 0,
++                    gid: 0,
++                }))]
++            );
++        })
++        .await;
++    }
+ }
+diff --git a/src/starnix/kernel/core/vfs/syscalls.rs b/src/starnix/kernel/core/vfs/syscalls.rs
+index d7a4d1ce46a..6682de5d91a 100644
+--- a/src/starnix/kernel/core/vfs/syscalls.rs
++++ b/src/starnix/kernel/core/vfs/syscalls.rs
+@@ -1063,7 +1063,7 @@ pub fn sys_statx(
+     }
+ 
+     let result = match lookup_at(current_task, dir_fd, user_path, LookupFlags::from(statx_flags)) {
+-        Ok(name) => name.entry.node.statx(current_task, statx_flags, mask)?,
++        Ok(name) => name.entry.node.statx(current_task, &name.mount, statx_flags, mask)?,
+         // TODO(https://fxbug.dev/485370648) remove when unnecessary
+         Err(e) if e == errno!(ENOENT) && current_task.kernel().features.fake_ion => {
+             let path = current_task.read_path(user_path)?;
+diff --git a/src/starnix/lib/starnix_uapi/src/device_id.rs b/src/starnix/lib/starnix_uapi/src/device_id.rs
+index 8b4144be663..0e8344718fd 100644
+--- a/src/starnix/lib/starnix_uapi/src/device_id.rs
++++ b/src/starnix/lib/starnix_uapi/src/device_id.rs
+@@ -51,6 +51,7 @@ impl DeviceId {
+ 
+     // TTY_ALT
+     pub const TTY: DeviceId = DeviceId::new(TTY_ALT_MAJOR, 0);
++    pub const CONSOLE: DeviceId = DeviceId::new(TTY_ALT_MAJOR, 1);
+     pub const PTMX: DeviceId = DeviceId::new(TTY_ALT_MAJOR, 2);
+ 
+     // MISC
+diff --git a/src/starnix/modules/cgroupfs/directory.rs b/src/starnix/modules/cgroupfs/directory.rs
+index ff38de1a9ed..a6e1def36d8 100644
+--- a/src/starnix/modules/cgroupfs/directory.rs
++++ b/src/starnix/modules/cgroupfs/directory.rs
+@@ -150,6 +150,13 @@ impl CgroupDirectory {
+         let mut interface_files = BTreeMap::new();
+         match version {
+             CgroupVersion::V2 => {
++                let events_node = fs.create_node_and_allocate_node_id(
++                    EventsFile::new_node(cgroup.clone()),
++                    FsNodeInfo::new(mode!(IFREG, 0o444), owner.clone()),
++                );
++                if let Some(cgroup) = cgroup.upgrade() {
++                    cgroup.set_events_node(&events_node);
++                }
+                 interface_files = BTreeMap::from([
+                     (
+                         PROCS_FILE.into(),
+@@ -172,13 +179,7 @@ impl CgroupDirectory {
+                             FsNodeInfo::new(mode!(IFREG, 0o644), owner.clone()),
+                         ),
+                     ),
+-                    (
+-                        EVENTS_FILE.into(),
+-                        fs.create_node_and_allocate_node_id(
+-                            EventsFile::new_node(cgroup.clone()),
+-                            FsNodeInfo::new(mode!(IFREG, 0o444), owner.clone()),
+-                        ),
+-                    ),
++                    (EVENTS_FILE.into(), events_node),
+                     (
+                         STAT_LOCAL_FILE.into(),
+                         fs.create_node_and_allocate_node_id(
+diff --git a/src/starnix/modules/cgroupfs/events.rs b/src/starnix/modules/cgroupfs/events.rs
+index d63ca7d8103..d382dc4c22c 100644
+--- a/src/starnix/modules/cgroupfs/events.rs
++++ b/src/starnix/modules/cgroupfs/events.rs
+@@ -12,7 +12,7 @@
+ 
+ use std::sync::{Arc, Weak};
+ 
+-use starnix_core::task::{CgroupOps, CurrentTask};
++use starnix_core::task::{CgroupOps, CurrentTask, EventHandler, WaitCanceler, Waiter};
+ use starnix_core::vfs::pseudo::simple_file::SimpleFileNode;
+ use starnix_core::vfs::{FileObject, FileOps, FsNodeOps, InputBuffer, OutputBuffer};
+ use starnix_core::{fileops_impl_noop_sync, fileops_impl_seekable};
+@@ -67,6 +67,18 @@ impl FileOps for EventsFile {
+         data.write_tail(events_str.as_bytes(), offset)
+     }
+ 
++    fn wait_async(
++        &self,
++        _file: &FileObject,
++        _current_task: &CurrentTask,
++        waiter: &Waiter,
++        events: FdEvents,
++        handler: EventHandler,
++    ) -> Option<WaitCanceler> {
++        let cgroup = self.cgroup().ok()?;
++        cgroup.wait_async_events(waiter, events, handler)
++    }
++
+     fn query_events(
+         &self,
+         _file: &FileObject,
+diff --git a/src/starnix/modules/cgroupfs/procs.rs b/src/starnix/modules/cgroupfs/procs.rs
+index 8d15366643d..ea03b8aa147 100644
+--- a/src/starnix/modules/cgroupfs/procs.rs
++++ b/src/starnix/modules/cgroupfs/procs.rs
+@@ -146,3 +146,88 @@ impl ControlGroupFile {
+         self.cgroup.upgrade().ok_or_else(|| errno!(ENODEV))
+     }
+ }
++
++#[cfg(test)]
++mod test {
++    use super::*;
++    use starnix_core::testing::spawn_kernel_and_run;
++    use starnix_core::vfs::buffers::VecInputBuffer;
++
++    #[::fuchsia::test]
++    async fn test_cgroup_procs_write_zero_migrates_current_task() {
++        spawn_kernel_and_run(async move |current_task| {
++            let kernel = current_task.kernel();
++            let root = &kernel.cgroups.cgroup2;
++            let cgroup = root.new_child("test_zero_pid".into()).expect("create child cgroup");
++            let cgroup_weak: Weak<dyn CgroupOps> = Arc::downgrade(&cgroup) as Weak<dyn CgroupOps>;
++
++            let procs_file = ControlGroupFile {
++                kernel: kernel.weak_self.clone(),
++                cgroup: cgroup_weak,
++                kind: ControlGroupFileKind::Procs,
++            };
++
++            let mut input = VecInputBuffer::new(b"0\n");
++            let written =
++                DynamicFileSource::write(&procs_file, current_task, 0, &mut input).expect("write");
++            assert_eq!(written, 2);
++            let pids: Vec<pid_t> = cgroup.get_pids(kernel).iter().map(|pid| pid.id).collect();
++            assert_eq!(pids, vec![current_task.get_pid()]);
++        })
++        .await;
++    }
++
++    #[::fuchsia::test]
++    async fn test_cgroup_events_notifies_on_migration() {
++        spawn_kernel_and_run(async |current_task| {
++            let kernel = current_task.kernel();
++            let root = &kernel.cgroups.cgroup2;
++            let cgroup = root.new_child("events_test".into()).expect("new_child succeeds");
++
++            let waiter = starnix_core::task::Waiter::new();
++            let _canceler = cgroup
++                .wait_async_events(
++                    &waiter,
++                    starnix_uapi::vfs::FdEvents::POLLPRI,
++                    starnix_core::task::EventHandler::None,
++                )
++                .expect("wait_async_events");
++
++            let cgroup_weak: Weak<dyn CgroupOps> = Arc::downgrade(&cgroup) as Weak<dyn CgroupOps>;
++            let procs_file = ControlGroupFile {
++                kernel: kernel.weak_self.clone(),
++                cgroup: cgroup_weak,
++                kind: ControlGroupFileKind::Procs,
++            };
++            let mut input = VecInputBuffer::new(b"0\n");
++            DynamicFileSource::write(&procs_file, current_task, 0, &mut input).expect("write");
++
++            assert!(waiter.wait_until(current_task, zx::MonotonicInstant::INFINITE_PAST).is_ok());
++        })
++        .await;
++    }
++
++    #[::fuchsia::test]
++    async fn test_clone_newns_and_statx_mnt_id() {
++        spawn_kernel_and_run(async |current_task| {
++            let child = current_task.clone_task_for_test(
++                starnix_uapi::CLONE_NEWNS as u64,
++                Some(starnix_uapi::signals::SIGCHLD),
++            );
++
++            let root_node = current_task.fs().root();
++            let statx_res = root_node
++                .entry
++                .node
++                .statx(current_task, &root_node.mount, starnix_core::vfs::StatxFlags::empty(), 0)
++                .expect("statx succeeds");
++            assert_ne!(statx_res.stx_mask & starnix_uapi::STATX_MNT_ID, 0);
++            assert_eq!(statx_res.stx_mnt_id, root_node.mount.id());
++
++            // Child has an unshared mount namespace, so its root mount has a distinct mount ID.
++            let child_root = child.fs().root();
++            assert_ne!(child_root.mount.id(), root_node.mount.id());
++        })
++        .await;
++    }
++}
+diff --git a/src/starnix/modules/devpts/lib.rs b/src/starnix/modules/devpts/lib.rs
+index 958bde93427..e1b911934ce 100644
+--- a/src/starnix/modules/devpts/lib.rs
++++ b/src/starnix/modules/devpts/lib.rs
+@@ -61,6 +61,9 @@ const ROOT_NODE_ID: ino_t = 1;
+ const PTMX_NODE_ID: ino_t = 2;
+ const FIRST_PTS_NODE_ID: ino_t = 3;
+ 
++// Default TTY line discipline identifier (N_TTY in <linux/tty.h>).
++const N_TTY: i32 = 0;
++
+ pub fn dev_pts_fs(
+     current_task: &CurrentTask,
+     options: FileSystemOptions,
+@@ -148,6 +151,14 @@ pub fn tty_device_init(kernel: &Kernel) -> Result<(), Errno> {
+         tty_class.clone(),
+         build_device_directory,
+     )?;
++    registry.add_major_device(
++        kernel,
++        "console".into(),
++        DeviceMetadata::new("console".into(), DeviceId::CONSOLE, DeviceMode::Char),
++        /* parent = */ None,
++        tty_class.clone(),
++        build_device_directory,
++    )?;
+     registry.add_major_device(
+         kernel,
+         "ptmx".into(),
+@@ -302,6 +313,28 @@ fn open_dev_pts_device(
+                 error!(ENXIO)
+             }
+         }
++        // /dev/console
++        DeviceId::CONSOLE => {
++            let console = current_task.kernel().expando.get_or_init(|| {
++                let state = Arc::new(TtyState::default());
++                let terminal = Terminal::new(state, node.entry.clone(), FsCred::root(), 0);
++                terminal.write().line_discipline.locked = false;
++                terminal.main_open();
++                ConsoleTerminal(terminal)
++            });
++            if !flags.contains(OpenFlags::NOCTTY) {
++                // Opening the console sets the process' controlling TTY when possible. An error
++                // indicates it cannot be set, and is ignored silently.
++                let _ = current_task.thread_group().set_controlling_terminal(
++                    current_task,
++                    &console.0,
++                    TerminalSide::Replica,
++                    false, /* steal */
++                    flags.can_read(),
++                );
++            }
++            Ok(Box::new(ConsoleFile::new(console.0.clone())))
++        }
+         _ if id.major() < DEVPTS_FIRST_MAJOR
+             || id.major() >= DEVPTS_FIRST_MAJOR + DEVPTS_MAJOR_COUNT =>
+         {
+@@ -340,6 +373,84 @@ fn open_dev_pts_device(
+     }
+ }
+ 
++/// The kernel-wide terminal backing `/dev/console`, stored in the kernel expando.
++struct ConsoleTerminal(Arc<Terminal>);
++
++/// `/dev/console`: a replica-side terminal whose output is discarded and whose input never
++/// arrives, which is enough for init systems (e.g. systemd) that log to and set up the console.
++struct ConsoleFile {
++    terminal: Arc<Terminal>,
++}
++
++impl ConsoleFile {
++    pub fn new(terminal: Arc<Terminal>) -> Self {
++        terminal.replica_open();
++        Self { terminal }
++    }
++}
++
++impl FileOps for ConsoleFile {
++    fileops_impl_nonseekable!();
++    fileops_impl_noop_sync!();
++
++    fn close(self: Box<Self>, _file: &FileObjectState, _current_task: &CurrentTask) {
++        self.terminal.replica_close();
++    }
++
++    fn read(
++        &self,
++        file: &FileObject,
++        current_task: &CurrentTask,
++        offset: usize,
++        data: &mut dyn OutputBuffer,
++    ) -> Result<usize, Errno> {
++        debug_assert!(offset == 0);
++        file.blocking_op(current_task, FdEvents::POLLIN | FdEvents::POLLHUP, None, || {
++            self.terminal.replica_read(data)
++        })
++    }
++
++    fn write(
++        &self,
++        _file: &FileObject,
++        _current_task: &CurrentTask,
++        offset: usize,
++        data: &mut dyn InputBuffer,
++    ) -> Result<usize, Errno> {
++        debug_assert!(offset == 0);
++        Ok(data.drain())
++    }
++
++    fn wait_async(
++        &self,
++        _file: &FileObject,
++        _current_task: &CurrentTask,
++        waiter: &Waiter,
++        events: FdEvents,
++        handler: EventHandler,
++    ) -> Option<WaitCanceler> {
++        Some(self.terminal.replica_wait_async(waiter, events, handler))
++    }
++
++    fn query_events(
++        &self,
++        _file: &FileObject,
++        _current_task: &CurrentTask,
++    ) -> Result<FdEvents, Errno> {
++        Ok(self.terminal.replica_query_events() | FdEvents::POLLOUT | FdEvents::POLLWRNORM)
++    }
++
++    fn ioctl(
++        &self,
++        file: &FileObject,
++        current_task: &CurrentTask,
++        request: u32,
++        arg: SyscallArg,
++    ) -> Result<SyscallResult, Errno> {
++        shared_ioctl(&self.terminal, false, file, current_task, request, arg)
++    }
++}
++
+ struct DevPtmxFile {
+     terminal: Arc<Terminal>,
+ 
+@@ -708,11 +819,11 @@ fn shared_ioctl(
+         }
+         TIOCEXCL => {
+             track_stub!(TODO("https://fxbug.dev/322893449"), "devpts ioctl TIOCEXCL", is_main);
+-            error!(ENOSYS)
++            Ok(SUCCESS)
+         }
+         TIOCNXCL => {
+             track_stub!(TODO("https://fxbug.dev/322893393"), "devpts ioctl TIOCNXCL", is_main);
+-            error!(ENOSYS)
++            Ok(SUCCESS)
+         }
+         TIOCOUTQ => {
+             track_stub!(TODO("https://fxbug.dev/322893723"), "devpts ioctl TIOCOUTQ", is_main);
+@@ -772,7 +883,8 @@ fn shared_ioctl(
+         }
+         TIOCGETD => {
+             track_stub!(TODO("https://fxbug.dev/322893974"), "devpts ioctl TIOCGETD", is_main);
+-            error!(ENOSYS)
++            current_task.write_object(UserRef::<i32>::new(user_addr), &N_TTY)?;
++            Ok(SUCCESS)
+         }
+         TCSBRKP => Ok(SUCCESS),
+         TIOCSBRK => {
+@@ -827,7 +939,7 @@ fn shared_ioctl(
+         }
+         TIOCVHANGUP => {
+             track_stub!(TODO("https://fxbug.dev/322893742"), "devpts ioctl TIOCVHANGUP", is_main);
+-            error!(ENOSYS)
++            Ok(SUCCESS)
+         }
+         FIOASYNC => {
+             track_stub!(TODO("https://fxbug.dev/322893269"), "devpts ioctl FIOASYNC", is_main);
+@@ -1867,4 +1979,46 @@ mod tests {
+         })
+         .await;
+     }
++
++    #[fuchsia::test]
++    async fn test_tty_line_discipline_and_exclusive_ioctls() {
++        spawn_kernel_and_run(async |task| {
++            let kernel = task.kernel();
++            tty_device_init(kernel).expect("tty_device_init");
++            let fs = new_pts_fs(kernel);
++            let _ptmx = open_ptmx_and_unlock(task, &fs).expect("ptmx");
++            let pts = open_file(task, &fs, "0".into()).expect("open file");
++
++            assert_eq!(ioctl::<i32>(task, &pts, TIOCGETD, &-1), Ok(N_TTY));
++            assert_eq!(pts.ioctl(task, TIOCEXCL, Default::default()), Ok(SUCCESS));
++            assert_eq!(pts.ioctl(task, TIOCNXCL, Default::default()), Ok(SUCCESS));
++            assert_eq!(pts.ioctl(task, TIOCVHANGUP, Default::default()), Ok(SUCCESS));
++        })
++        .await;
++    }
++
++    #[fuchsia::test]
++    async fn test_open_console() {
++        spawn_kernel_and_run(async |task| {
++            let kernel = task.kernel();
++            tty_device_init(kernel).expect("tty_device_init");
++            let devfs = starnix_core::fs::devtmpfs::DevTmpFs::from_kernel(kernel);
++
++            let console = open_file_with_flags(
++                task,
++                &devfs,
++                "console".into(),
++                OpenFlags::RDWR | OpenFlags::NOCTTY,
++            )
++            .expect("open /dev/console");
++
++            assert_eq!(ioctl::<i32>(task, &console, TIOCGETD, &-1), Ok(N_TTY));
++            let payload = b"systemd console output\n";
++            assert_eq!(
++                console.write(task, &mut VecInputBuffer::new(payload)).expect("write console"),
++                payload.len()
++            );
++        })
++        .await;
++    }
+ }
+diff --git a/src/starnix/modules/procfs/pid_directory.rs b/src/starnix/modules/procfs/pid_directory.rs
+index 9f6a6a2a184..018ba31261c 100644
+--- a/src/starnix/modules/procfs/pid_directory.rs
++++ b/src/starnix/modules/procfs/pid_directory.rs
+@@ -1153,7 +1153,8 @@ impl DynamicFileSource for FdInfoFile {
+         let pos = file.offset.read();
+         let mut flags = file.flags();
+         flags.set(OpenFlags::CLOEXEC, fd_flags.contains(FdFlags::CLOEXEC));
+-        writeln!(sink, "pos:\t{}\nflags:\t0{:o}", pos, flags.bits())?;
++        let mnt_id = file.name.mount.id();
++        writeln!(sink, "pos:\t{}\nflags:\t0{:o}\nmnt_id:\t{}", pos, flags.bits(), mnt_id)?;
+         if let Some(extra_fdinfo) = file.extra_fdinfo(current_task) {
+             sink.write(extra_fdinfo.as_slice());
+         }
+@@ -2267,7 +2268,9 @@ mod tests {
+             let mut buf = VecOutputBuffer::new(256);
+             let n = fdinfo_file.read_at(current_task, 0, &mut buf).expect("read fdinfo");
+             let text = String::from_utf8(buf.data()[..n].to_vec()).unwrap();
+-            let expected_initial = format!("pos:\t0\nflags:\t0{:o}\n", OpenFlags::RDONLY.bits());
++            let mnt_id = target_file.name.mount.id();
++            let expected_initial =
++                format!("pos:\t0\nflags:\t0{:o}\nmnt_id:\t{}\n", OpenFlags::RDONLY.bits(), mnt_id);
+             assert_eq!(text, expected_initial);
+ 
+             // 2. Advancing offset and setting FD_CLOEXEC are reflected lazily on next read from 0.
+@@ -2281,8 +2284,9 @@ mod tests {
+             let n2 = fdinfo_file.read_at(current_task, 0, &mut buf2).expect("read fdinfo after");
+             let text2 = String::from_utf8(buf2.data()[..n2].to_vec()).unwrap();
+             let expected_updated = format!(
+-                "pos:\t5\nflags:\t0{:o}\n",
+-                (OpenFlags::RDONLY | OpenFlags::CLOEXEC).bits()
++                "pos:\t5\nflags:\t0{:o}\nmnt_id:\t{}\n",
++                (OpenFlags::RDONLY | OpenFlags::CLOEXEC).bits(),
++                mnt_id
+             );
+             assert_eq!(text2, expected_updated);
+ 
+-- 
+2.56.1.839.g22a8290db9-goog
+

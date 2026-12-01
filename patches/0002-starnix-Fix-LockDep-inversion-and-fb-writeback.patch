@@ -1,0 +1,415 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Subject: [PATCH 02/10] [starnix] Fix LockDep inversion and fb writeback
+
+Add FBIOPUT_VSCREENINFO writeback and stride calculation to the
+Starnix framebuffer module, and add standard x86_64 CPU flags to
+procfs cpuinfo.
+
+Ported to ToT:
+- The FsContextStateLock vs DirEntryChildren LockDep inversion fix in
+  fs_context.rs (dropping the old cwd/root after releasing the state
+  lock) has already landed in ToT, with its own regression test
+  (test_dropping_bdi_filesystem_outside_state_lock), so it is dropped
+  from this change.
+- The framebuffer unit test package (BUILD rules, modules:tests entry
+  and meta/starnix_framebuffer_tests.cml) already exists in ToT, so
+  only the new tests are added (consolidated, using anon_test_file).
+- The fb stride is reported via FBIOGET_FSCREENINFO line_length and
+  xres_virtual; FBIOPUTCMAP is accepted; fb ioctls return ENODEV when
+  the framebuffer memory has been released.
+
+Bug: None
+Test: fx test starnix-framebuffer-tests
+---
+ src/starnix/modules/framebuffer/lib.rs    | 181 ++++++++++++++++++++--
+ src/starnix/modules/framebuffer/server.rs |  41 ++++-
+ src/starnix/modules/procfs/cpuinfo.rs     |   9 ++
+ 3 files changed, 215 insertions(+), 16 deletions(-)
+
+diff --git a/src/starnix/modules/framebuffer/lib.rs b/src/starnix/modules/framebuffer/lib.rs
+index aa218340db2..8046581bfd4 100644
+--- a/src/starnix/modules/framebuffer/lib.rs
++++ b/src/starnix/modules/framebuffer/lib.rs
+@@ -37,14 +37,13 @@ use starnix_uapi::device_id::DeviceId;
+ use starnix_uapi::errors::Errno;
+ use starnix_uapi::file_mode::mode;
+ use starnix_uapi::open_flags::OpenFlags;
+-use starnix_uapi::user_address::{MultiArchUserRef, UserAddress};
++use starnix_uapi::user_address::{ArchSpecific, MultiArchUserRef, UserAddress, UserRef};
+ use starnix_uapi::{
+     FB_BLANK_POWERDOWN, FB_BLANK_UNBLANK, FB_TYPE_PACKED_PIXELS, FB_VISUAL_TRUECOLOR, FBIOBLANK,
+     FBIOGET_FSCREENINFO, FBIOGET_VSCREENINFO, FBIOPUT_VSCREENINFO, errno, error, fb_bitfield,
+     fb_fix_screeninfo, fb_var_screeninfo, uapi,
+ };
+ use std::sync::Arc;
+-use zerocopy::IntoBytes;
+ 
+ fn get_display_size() -> Result<fmath::SizeU, Errno> {
+     let singleton_display_info =
+@@ -99,6 +98,8 @@ pub fn validate_args(args: &[&str]) -> Result<(), anyhow::Error> {
+ pub struct Framebuffer {
+     server: Option<Arc<FramebufferServer>>,
+     memory: LockDepMutex<Option<Arc<MemoryObject>>, FramebufferMemoryLock>,
++    /// The number of bytes per row (stride) of the framebuffer memory.
++    pub line_length: u32,
+     pub info: LockDepRwLock<fb_var_screeninfo, FramebufferInfoLock>,
+     pub view_identity:
+         LockDepMutex<Option<fuiviews::ViewIdentityOnCreation>, FramebufferViewIdentityLock>,
+@@ -174,10 +175,14 @@ impl Framebuffer {
+         info.blue = fb_bitfield { offset: 16, length: 8, msb_right: 0 };
+         info.transp = fb_bitfield { offset: 24, length: 8, msb_right: 0 };
+ 
+-        if let Ok((server, memory)) = FramebufferServer::new(width, height) {
++        if let Ok((server, memory, line_length)) = FramebufferServer::new(width, height) {
+             let server = Arc::new(server);
+             let memory_len = memory.info()?.size_bytes as u32;
+ 
++            // Expose the allocated stride as the virtual width so that fbdev clients that derive
++            // the stride from `xres_virtual` agree with `line_length`.
++            info.xres_virtual = line_length / (info.bits_per_pixel / 8);
++
+             // Fill the buffer with black pixels as a placeholder, if visual debug is off.
+             // Fill the buffer with purple, if visual debug is on.
+             let background = if enable_visual_debugging {
+@@ -193,15 +198,18 @@ impl Framebuffer {
+             Ok(Self {
+                 server: Some(server),
+                 memory: Some(memory).into(),
++                line_length,
+                 info: info.into(),
+                 view_identity: Default::default(),
+                 view_bound_protocols: Default::default(),
+                 initial_view_id_annotation,
+             })
+         } else {
++            let line_length = width * (info.bits_per_pixel / 8);
+             Ok(Self {
+                 server: None,
+                 memory: Default::default(),
++                line_length,
+                 info: info.into(),
+                 view_identity: Default::default(),
+                 view_bound_protocols: Default::default(),
+@@ -324,7 +332,9 @@ impl FileOps for Framebuffer {
+         let user_addr = UserAddress::from(arg);
+         match request {
+             FBIOGET_FSCREENINFO => {
+-                let info = self.info.read();
++                if self.memory.lock().is_none() {
++                    return error!(ENODEV);
++                }
+                 let finfo = fb_fix_screeninfo {
+                     id: zerocopy::FromBytes::read_from_bytes(&b"Starnix\0\0\0\0\0\0\0\0\0"[..])
+                         .unwrap(),
+@@ -332,7 +342,7 @@ impl FileOps for Framebuffer {
+                     smem_len: self.memory_len() as u32,
+                     type_: FB_TYPE_PACKED_PIXELS,
+                     visual: FB_VISUAL_TRUECOLOR,
+-                    line_length: info.bits_per_pixel / 8 * info.xres,
++                    line_length: self.line_length,
+                     ..fb_fix_screeninfo::default()
+                 };
+                 let user_ref = FbFixScreeninfoPtr::new(current_task, user_addr);
+@@ -340,7 +350,25 @@ impl FileOps for Framebuffer {
+                 Ok(SUCCESS)
+             }
+ 
++            uapi::FBIOPUTCMAP => {
++                if self.memory.lock().is_none() {
++                    return error!(ENODEV);
++                }
++                // The framebuffer is true-color, so the color map is accepted and ignored.
++                if current_task.is_arch32() {
++                    let user_ref = UserRef::<uapi::arch32::fb_cmap>::new(user_addr);
++                    let _cmap = current_task.read_object(user_ref)?;
++                } else {
++                    let user_ref = UserRef::<uapi::fb_cmap>::new(user_addr);
++                    let _cmap = current_task.read_object(user_ref)?;
++                }
++                Ok(SUCCESS)
++            }
++
+             FBIOGET_VSCREENINFO => {
++                if self.memory.lock().is_none() {
++                    return error!(ENODEV);
++                }
+                 let info = self.info.read();
+                 let user_ref = FbVarScreeninfoPtr::new(current_task, user_addr);
+                 current_task.write_multi_arch_object(user_ref, *info)?;
+@@ -348,13 +376,23 @@ impl FileOps for Framebuffer {
+             }
+ 
+             FBIOPUT_VSCREENINFO => {
++                if self.memory.lock().is_none() {
++                    return error!(ENODEV);
++                }
+                 let user_ref = FbVarScreeninfoPtr::new(current_task, user_addr);
+                 let new_info: fb_var_screeninfo = current_task.read_multi_arch_object(user_ref)?;
+                 let old_info = self.info.read();
+-                // We don't yet support actually changing anything
+-                if new_info.as_bytes() != old_info.as_bytes() {
++                // Changing the mode is not supported: reject requests for an incompatible
++                // resolution or bit depth (zero means "keep the current value").
++                if (new_info.xres != 0 && new_info.xres != old_info.xres)
++                    || (new_info.yres != 0 && new_info.yres != old_info.yres)
++                    || (new_info.bits_per_pixel != 0
++                        && new_info.bits_per_pixel != old_info.bits_per_pixel)
++                {
+                     return error!(EINVAL);
+                 }
++                // Write back the active screen info to userspace as expected by fbdev callers.
++                current_task.write_multi_arch_object(user_ref, *old_info)?;
+                 Ok(SUCCESS)
+             }
+ 
+@@ -458,8 +496,133 @@ fn register_display_stub_devices(registry: &DeviceRegistry) -> Result<(), Errno>
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    use starnix_core::testing::{anon_test_file, spawn_kernel_and_run};
+-    use starnix_core::vfs::VecOutputBuffer;
++    use starnix_core::testing::{anon_test_file, map_memory, spawn_kernel_and_run};
++    use starnix_core::vfs::{FileHandle, VecOutputBuffer};
++
++    fn create_test_framebuffer(width: u32, height: u32, bpp: u32) -> Arc<Framebuffer> {
++        let line_length = width * (bpp / 8);
++        let size = (line_length * height) as usize;
++        let vmo = zx::Vmo::create(size as u64).expect("create vmo");
++        let memory = MemoryObject::from(vmo);
++
++        let mut info = fb_var_screeninfo::default();
++        info.xres = width;
++        info.yres = height;
++        info.xres_virtual = width;
++        info.yres_virtual = height;
++        info.bits_per_pixel = bpp;
++        info.red = fb_bitfield { offset: 0, length: 8, msb_right: 0 };
++        info.green = fb_bitfield { offset: 8, length: 8, msb_right: 0 };
++        info.blue = fb_bitfield { offset: 16, length: 8, msb_right: 0 };
++        info.transp = fb_bitfield { offset: 24, length: 8, msb_right: 0 };
++
++        Arc::new(Framebuffer {
++            server: None,
++            memory: Some(Arc::new(memory)).into(),
++            line_length,
++            info: info.into(),
++            view_identity: Default::default(),
++            view_bound_protocols: Default::default(),
++            initial_view_id_annotation: Default::default(),
++        })
++    }
++
++    fn create_test_file(current_task: &CurrentTask, fb: &Arc<Framebuffer>) -> FileHandle {
++        anon_test_file(current_task, Box::new(Arc::clone(fb)), OpenFlags::RDWR)
++    }
++
++    /// Issues `FBIOPUT_VSCREENINFO` with `input_info` and returns the ioctl result together with
++    /// the screen info written back to userspace.
++    fn put_vscreeninfo(
++        current_task: &CurrentTask,
++        file: &FileHandle,
++        input_info: fb_var_screeninfo,
++    ) -> (Result<SyscallResult, Errno>, fb_var_screeninfo) {
++        let user_addr = map_memory(current_task, UserAddress::default(), 4096);
++        let user_ref = FbVarScreeninfoPtr::new(current_task, user_addr);
++        current_task.write_multi_arch_object(user_ref, input_info).expect("write input");
++        let result = file.ioctl(current_task, FBIOPUT_VSCREENINFO, user_addr.into());
++        let output: fb_var_screeninfo =
++            current_task.read_multi_arch_object(user_ref).expect("read output");
++        (result, output)
++    }
++
++    #[::fuchsia::test]
++    async fn test_fbioput_vscreeninfo_writes_back_active_info() {
++        spawn_kernel_and_run(async |current_task| {
++            let fb = create_test_framebuffer(1280, 720, 32);
++            let file = create_test_file(current_task, &fb);
++
++            for (xres, yres, bits_per_pixel) in [(0, 0, 0), (1280, 720, 32), (1280, 0, 0)] {
++                let input_info =
++                    fb_var_screeninfo { xres, yres, bits_per_pixel, ..Default::default() };
++                let (result, output) = put_vscreeninfo(current_task, &file, input_info);
++                assert_eq!(result, Ok(SUCCESS));
++                assert_eq!(output.xres, 1280);
++                assert_eq!(output.yres, 720);
++                assert_eq!(output.bits_per_pixel, 32);
++                assert_eq!(output.xres_virtual, 1280);
++            }
++        })
++        .await;
++    }
++
++    #[::fuchsia::test]
++    async fn test_fbioput_vscreeninfo_incompatible_mode_returns_einval() {
++        spawn_kernel_and_run(async |current_task| {
++            let fb = create_test_framebuffer(1280, 720, 32);
++            let file = create_test_file(current_task, &fb);
++
++            for (xres, yres, bits_per_pixel) in [(1920, 1080, 32), (1280, 720, 16)] {
++                let input_info =
++                    fb_var_screeninfo { xres, yres, bits_per_pixel, ..Default::default() };
++                let (result, _) = put_vscreeninfo(current_task, &file, input_info);
++                assert_eq!(result, error!(EINVAL));
++            }
++        })
++        .await;
++    }
++
++    #[::fuchsia::test]
++    async fn test_fbioget_fscreeninfo_reports_line_length() {
++        spawn_kernel_and_run(async |current_task| {
++            let fb = create_test_framebuffer(1280, 720, 32);
++            let file = create_test_file(current_task, &fb);
++
++            let user_addr = map_memory(current_task, UserAddress::default(), 4096);
++            let user_ref = FbFixScreeninfoPtr::new(current_task, user_addr);
++            assert_eq!(
++                file.ioctl(current_task, FBIOGET_FSCREENINFO, user_addr.into()),
++                Ok(SUCCESS)
++            );
++            let finfo: fb_fix_screeninfo =
++                current_task.read_multi_arch_object(user_ref).expect("read fscreeninfo");
++            assert_eq!(finfo.line_length, fb.line_length);
++        })
++        .await;
++    }
++
++    #[::fuchsia::test]
++    async fn test_fb_ioctls_without_memory_return_enodev() {
++        spawn_kernel_and_run(async |current_task| {
++            let fb = Arc::new(Framebuffer {
++                server: None,
++                memory: None.into(),
++                line_length: 1280 * 4,
++                info: fb_var_screeninfo::default().into(),
++                view_identity: Default::default(),
++                view_bound_protocols: Default::default(),
++                initial_view_id_annotation: Default::default(),
++            });
++            let file = create_test_file(current_task, &fb);
++
++            let user_addr = map_memory(current_task, UserAddress::default(), 4096);
++            for request in [FBIOPUT_VSCREENINFO, FBIOGET_VSCREENINFO, FBIOGET_FSCREENINFO] {
++                assert_eq!(file.ioctl(current_task, request, user_addr.into()), error!(ENODEV));
++            }
++        })
++        .await;
++    }
+ 
+     #[::fuchsia::test]
+     async fn framebuffer_device_init_registers_display_and_backlight_devices() {
+diff --git a/src/starnix/modules/framebuffer/server.rs b/src/starnix/modules/framebuffer/server.rs
+index 851fe276215..279805b32fb 100644
+--- a/src/starnix/modules/framebuffer/server.rs
++++ b/src/starnix/modules/framebuffer/server.rs
+@@ -35,7 +35,7 @@ use starnix_core::mm::memory::MemoryObject;
+ use starnix_core::task::dynamic_thread_spawner::SpawnRequestBuilder;
+ use starnix_core::task::{CurrentTask, Kernel};
+ use starnix_lifecycle::AtomicCounter;
+-use starnix_logging::log_error;
++use starnix_logging::{log_error, log_info};
+ use starnix_sync::{FramebufferPresentationReceiverLock, FramebufferSceneStateLock, LockDepMutex};
+ use starnix_uapi::errno;
+ use starnix_uapi::errors::Errno;
+@@ -96,15 +96,15 @@ pub struct FramebufferServer {
+ 
+ impl FramebufferServer {
+     /// Returns a `FramebufferServer` that has created a scene and registered a buffer with
+-    /// Flatland.
+-    pub fn new(width: u32, height: u32) -> Result<(Self, Arc<MemoryObject>), Errno> {
++    /// Flatland, along with the allocated line length (stride).
++    pub fn new(width: u32, height: u32) -> Result<(Self, Arc<MemoryObject>, u32), Errno> {
+         let allocator = connect_to_protocol_sync::<fuicomposition::AllocatorMarker>()
+             .map_err(|_| errno!(ENOENT))?;
+         let flatland =
+             connect_to_protocol::<fuicomposition::FlatlandMarker>().map_err(|_| errno!(ENOENT))?;
+         flatland.set_debug_name("StarnixFrameBufferServer").map_err(|_| errno!(EINVAL))?;
+ 
+-        let memory =
++        let (memory, line_length) =
+             init_fb_scene(&flatland, &allocator, width, height).map_err(|_| errno!(EINVAL))?;
+ 
+         let (presentation_sender, presentation_receiver) = unbounded();
+@@ -119,6 +119,7 @@ impl FramebufferServer {
+                 presentation_receiver: Arc::new(Some(presentation_receiver).into()),
+             },
+             memory.into(),
++            line_length,
+         ))
+     }
+ 
+@@ -140,7 +141,7 @@ fn init_fb_scene(
+     allocator: &fuicomposition::AllocatorSynchronousProxy,
+     width: u32,
+     height: u32,
+-) -> Result<MemoryObject, anyhow::Error> {
++) -> Result<(MemoryObject, u32), anyhow::Error> {
+     flatland
+         .create_transform(&ROOT_TRANSFORM_ID)
+         .map_err(|_| anyhow!("error creating transform"))?;
+@@ -202,13 +203,39 @@ fn init_fb_scene(
+         .set_translation(&ROOT_TRANSFORM_ID, &fmath::Vec_ { x: TRANSLATION_X, y: 0 })
+         .map_err(|_| anyhow!("error setting translation"))?;
+ 
+-    allocation.buffers.as_ref().unwrap()[0]
++    // The buffer may be allocated with a stride larger than `width * 4` to satisfy the
++    // `bytes_per_row_divisor` / `min_bytes_per_row` image format constraints. Clients writing to
++    // `/dev/fb0` must use this stride, otherwise rows are skewed.
++    let line_length = allocation
++        .settings
++        .as_ref()
++        .and_then(|s| s.image_format_constraints.as_ref())
++        .map(|ifc| {
++            let raw_bytes = width * 4;
++            let aligned = match ifc.bytes_per_row_divisor.unwrap_or(1) {
++                0 => raw_bytes,
++                divisor => raw_bytes.div_ceil(divisor) * divisor,
++            };
++            std::cmp::max(aligned, ifc.min_bytes_per_row.unwrap_or(0))
++        })
++        .unwrap_or(width * 4);
++
++    log_info!(
++        "Framebuffer allocated: width={}, height={}, line_length={}",
++        width,
++        height,
++        line_length,
++    );
++
++    let memory = allocation.buffers.as_ref().unwrap()[0]
+         .vmo
+         .as_ref()
+         .ok_or_else(|| anyhow!("Failed to get VMO from allocation"))?
+         .duplicate_handle(zx::Rights::SAME_RIGHTS)
+         .map(MemoryObject::from)
+-        .map_err(|_| anyhow!("Failed to create MemoryObject from allocation"))
++        .map_err(|_| anyhow!("Failed to create MemoryObject from allocation"))?;
++
++    Ok((memory, line_length))
+ }
+ 
+ /// Initializes a flatland scene where only the child view is presented through
+diff --git a/src/starnix/modules/procfs/cpuinfo.rs b/src/starnix/modules/procfs/cpuinfo.rs
+index be68c4809d4..c9fbefed80f 100644
+--- a/src/starnix/modules/procfs/cpuinfo.rs
++++ b/src/starnix/modules/procfs/cpuinfo.rs
+@@ -31,6 +31,15 @@ impl DynamicFileSource for CpuinfoFile {
+             if is_qemu {
+                 writeln!(sink, "model name\t: QEMU Virtual CPU")?;
+             }
++            // Report a baseline set of x86_64 CPU feature flags. Userspace (e.g. Xorg, systemd and
++            // glibc-hwcaps based loaders) parses this line to detect supported instruction sets.
++            #[cfg(target_arch = "x86_64")]
++            {
++                writeln!(
++                    sink,
++                    "flags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx mmxext fxsr_opt pdpe1gb rdtscp lm constant_tsc rep_good nopl nonstop_tsc cpuid pni pclmulqdq ssse3 fma cx16 sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand hypervisor"
++                )?;
++            }
+             if current_task.is_arch32() {
+                 #[cfg(target_arch = "aarch64")]
+                 {
+-- 
+2.56.1.839.g22a8290db9-goog
+

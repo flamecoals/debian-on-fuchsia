@@ -1,0 +1,14 @@
+# Xorg on the Starnix framebuffer (/dev/fb0) with evdev input. Starnix has no
+# udev, so the input configuration is written before Xorg starts.
+[Unit]
+Description=X server on the Starnix framebuffer
+After=systemd-tmpfiles-setup.service
+
+[Service]
+ExecStartPre=/usr/local/bin/starnix-xorg-input-conf
+ExecStart=/usr/bin/Xorg :0 vt1 -s 0 -dpms -noreset -novtswitch -nolisten tcp -config /etc/X11/xorg.conf -logfile /var/log/Xorg.0.log
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical.target

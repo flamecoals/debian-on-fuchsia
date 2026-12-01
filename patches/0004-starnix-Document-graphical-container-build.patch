@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Subject: [PATCH 04/10] [starnix] Document graphical container build
+
+Document how to build a graphical Debian 12 (bookworm) X11 image
+with Xorg, Fluxbox, and xterm, configure GN args (`stardev_path` and
+`base_packages`), and launch the emulator with SwiftShader GPU
+acceleration and user networking in `stardev/README.md`.
+
+Ported to ToT (applied cleanly).
+
+Test: fx build //src/starnix/containers/stardev:stardev
+---
+ src/starnix/containers/stardev/README.md | 100 +++++++++++++++++++++--
+ 1 file changed, 94 insertions(+), 6 deletions(-)
+
+diff --git a/src/starnix/containers/stardev/README.md b/src/starnix/containers/stardev/README.md
+index 68fdd07053d..84ed446a41d 100644
+--- a/src/starnix/containers/stardev/README.md
++++ b/src/starnix/containers/stardev/README.md
+@@ -10,32 +10,120 @@ Currently, only very basic software development is possible in `stardev`.
+ 
+ ### Create the image
+ 
+-These commands use the `Dockerfile` in this directory to create the disk image for the container,
+-which is exported into the `//local` directory.
++#### Option A: Minimal headless image
++
++These commands use the `Dockerfile` in this directory to create a minimal Debian disk image for the
++container, exported into the `//local` directory:
+ 
+ ```sh
++$ mkdir -p local
+ $ docker build -t stardev src/starnix/containers/stardev
+ $ docker save stardev:latest -o local/stardev.tar
+ ```
+ 
++#### Option B: Graphical X11 desktop image
++
++To boot into an interactive graphical X11 session (`Xorg` + `Fluxbox` + `xterm`) backed by the
++Starnix framebuffer (`/dev/fb0`), create a `Dockerfile` with the X11 fbdev driver and startup
++wrapper script:
++
++```dockerfile
++FROM debian:bookworm
++RUN apt-get update && apt-get install -y --no-install-recommends \
++    xserver-xorg-core \
++    xserver-xorg-video-fbdev \
++    xserver-xorg-input-evdev \
++    fluxbox \
++    xterm \
++    ca-certificates \
++    iproute2 \
++    procps && \
++    apt-get clean && rm -rf /var/lib/apt/lists/*
++RUN mkdir -p /etc/X11/xorg.conf.d
++RUN printf 'Section "Device"\n    Identifier "fbdev"\n    Driver "fbdev"\n    Option "fbdev" "/dev/fb0"\nEndSection\n\nSection "ServerFlags"\n    Option "AutoAddDevices" "false"\nEndSection\n' > /etc/X11/xorg.conf.d/10-fbdev.conf
++RUN printf '#!/bin/sh\n\
++export DISPLAY=:0\n\
++export HOME=/root\n\
++mkdir -p /tmp/.X11-unix /tmp/.ICE-unix\n\
++chmod 1777 /tmp/.X11-unix /tmp/.ICE-unix\n\
++Xorg :0 vt1 -s 0 -dpms -noreset -novtswitch -config /etc/X11/xorg.conf.d/10-fbdev.conf &\n\
++for i in $(seq 1 50); do\n\
++    [ -S /tmp/.X11-unix/X0 ] && break\n\
++    sleep 0.1\n\
++done\n\
++fluxbox &\n\
++sleep 0.5\n\
++xterm -geometry 80x24+50+50 &\n\
++exec /container/init\n' > /usr/local/bin/starnix-gui-init && \
++    chmod +x /usr/local/bin/starnix-gui-init
++CMD ["/usr/local/bin/starnix-gui-init"]
++```
++
++Build and export the image archive to `//local/debian_upstream.tar`:
++
++```sh
++$ mkdir -p local
++$ docker build -t debian-upstream-gui -f Dockerfile .
++$ docker save debian-upstream-gui:latest -o local/debian_upstream.tar
++```
++
+ ### Build Fuchsia
+ 
+-Configure the Fuchsia build to include the `stardev` container:
++Configure the Fuchsia build to include the `stardev` container and point `stardev_path` to your
++exported archive (either `//local/stardev.tar` or `//local/debian_upstream.tar`):
+ 
+ ```sh
+ $ fx set workbench_eng.x64 \
+     --release \
++    --with //products/workbench/workbench_session:workbench_session \
+     --with //src/starnix/containers/stardev \
+-    --args 'stardev_path = "//local/stardev.tar"' \
++    --args 'stardev_path = "//local/debian_upstream.tar"' \
+     --args 'starnix_enable_console_tool = true'
++```
++
++To have the container baked into the base system image so it starts automatically with the
++workbench graphical session on boot, ensure `product_assembly_overrides_contents` in `args.gn`
++includes `//src/starnix/containers/stardev:pkg` in `base_packages`:
++
++```gn
++product_assembly_overrides_contents = {
++  base_packages = [
++    "//products/workbench/workbench_session:workbench_session",
++    "//src/starnix/containers/stardev:pkg",
++  ]
++  platform = {
++    starnix = {
++      enabled = true
++    }
++  }
++}
++```
++
++Then run the build:
++
++```sh
+ $ fx build
+ ```
+ 
+-The `--release` flag is necessary to get reasonable performance for self-hosted development workloads.
++The `--release` (or `--balanced`) flag is recommended to get reasonable performance for container
++and graphical workloads.
+ 
+ ### Run the container
+ 
+-After building and running Fuchsia, you can run `stardev` in the Starnix playground:
++#### Graphical emulator session
++
++Start the Fuchsia emulator with GPU acceleration and user-mode networking:
++
++```sh
++$ ffx emu start --name fuchsia-debian --net user --gpu swiftshader_indirect
++```
++
++When configured in `workbench_session`, the `stardev` container starts eagerly on boot and presents
++the X11 desktop window directly in the emulator display.
++
++#### Manual launch in Starnix playground
++
++Alternatively, you can launch `stardev` manually in the Starnix playground:
+ 
+ ```sh
+ $ src/starnix/containers/stardev/start.sh
+-- 
+2.56.1.839.g22a8290db9-goog
+

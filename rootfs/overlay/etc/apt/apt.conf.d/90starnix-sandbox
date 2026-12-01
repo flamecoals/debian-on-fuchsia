@@ -1,0 +1,6 @@
+// apt downloads and verifies files as the unprivileged _apt user. Under
+// Starnix, signature checks fail in that sandbox ("At least one invalid
+// signature was encountered": apt-key's gpgv exits 1 without status output,
+// though gpgv run by hand as _apt verifies the same file), so apt's methods
+// run as root instead.
+APT::Sandbox::User "root";

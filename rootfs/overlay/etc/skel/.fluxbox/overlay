@@ -1,0 +1,35 @@
+! Overrides for the style in session.styleFile: scalable fonts (sized in
+! points, so 192 dpi makes them 2x) and bars sized to fit them.
+background: none
+*font: DejaVu Sans-9
+window.font: DejaVu Sans-9:bold
+menu.title.font: DejaVu Sans-9:bold
+toolbar.height: 0
+window.title.height: 0
+menu.itemHeight: 0
+menu.titleHeight: 0
+window.handleWidth: 8
+window.borderWidth: 2
+toolbar.borderWidth: 2
+menu.borderWidth: 2
+! The style's button and menu bullet pixmaps are drawn for 1x and get tiled
+! in the taller 2x title bars; without them Fluxbox draws its own, scaled.
+window.close.pixmap:
+window.close.unfocus.pixmap:
+window.close.pressed.pixmap:
+window.iconify.pixmap:
+window.iconify.unfocus.pixmap:
+window.iconify.pressed.pixmap:
+window.maximize.pixmap:
+window.maximize.unfocus.pixmap:
+window.maximize.pressed.pixmap:
+window.stick.pixmap:
+window.stick.unfocus.pixmap:
+window.stick.pressed.pixmap:
+window.stuck.pixmap:
+window.stuck.unfocus.pixmap:
+window.stuck.pressed.pixmap:
+menu.selected.pixmap:
+menu.hilite.selected.pixmap:
+menu.unselected.pixmap:
+menu.hilite.unselected.pixmap:

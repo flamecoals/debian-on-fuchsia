@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Subject: [PATCH 06/10] [virtio-input] Reset mouse motion after each report
+
+The virtio mouse driver kept rel_x, rel_y and rel_wheel in its report
+across EV_SYN, and never initialized them. Virtio (like evdev) only
+sends EV_REL events for the axes that changed, so every report repeated
+the last value of the axes that didn't: after a single wheel tick, every
+pointer movement also scrolled, and a purely vertical move repeated the
+previous horizontal one. With QEMU's GTK or VNC display, which send
+pointer motion as relative X/Y events, the mouse became unusable in
+clients of the input reports (e.g. Starnix's direct input, which turns
+a non-zero scroll_v into REL_WHEEL).
+
+Zero-initialize the relative axes, accumulate events of the same axis
+within a report, and clear them after the report is sent. Buttons are
+state and keep their value.
+
+Test: fx build //src/ui/input/drivers/virtio:tests (new test
+  MouseRelativeAxesResetAfterReport)
+Test: QEMU 10.0.13 with a VNC pointer: one wheel tick scrolls an xterm
+  once; pointer movement afterwards no longer scrolls.
+---
+ .../input/drivers/virtio/cpp/input_mouse.cc   | 16 +++++--
+ src/ui/input/drivers/virtio/cpp/input_mouse.h | 10 ++--
+ src/ui/input/drivers/virtio/cpp/input_test.cc | 48 +++++++++++++++++++
+ 3 files changed, 68 insertions(+), 6 deletions(-)
+
+diff --git a/src/ui/input/drivers/virtio/cpp/input_mouse.cc b/src/ui/input/drivers/virtio/cpp/input_mouse.cc
+index 98f2a1df578..f2da2f70285 100644
+--- a/src/ui/input/drivers/virtio/cpp/input_mouse.cc
++++ b/src/ui/input/drivers/virtio/cpp/input_mouse.cc
+@@ -112,16 +112,16 @@ void HidMouse::ReceiveRelEvent(virtio_input_event_t* event) {
+   ZX_DEBUG_ASSERT(event->type == VIRTIO_INPUT_EV_REL);
+   switch (event->code) {
+     case VIRTIO_INPUT_EV_REL_X:
+-      report_.rel_x = static_cast<int16_t>(event->value);
++      report_.rel_x = static_cast<int16_t>(report_.rel_x + static_cast<int32_t>(event->value));
+       break;
+     case VIRTIO_INPUT_EV_REL_Y:
+-      report_.rel_y = static_cast<int16_t>(event->value);
++      report_.rel_y = static_cast<int16_t>(report_.rel_y + static_cast<int32_t>(event->value));
+       break;
+     case VIRTIO_INPUT_EV_REL_HWHEEL:
+       // TODO(65215): Support horizontal wheel scrolling.
+       break;
+     case VIRTIO_INPUT_EV_REL_WHEEL:
+-      report_.rel_wheel = static_cast<int16_t>(event->value);
++      report_.rel_wheel = static_cast<int16_t>(report_.rel_wheel + static_cast<int32_t>(event->value));
+       break;
+     default:
+       zxlogf(ERROR, "%s: event code %u not supported!", __func__, event->code);
+@@ -129,6 +129,16 @@ void HidMouse::ReceiveRelEvent(virtio_input_event_t* event) {
+   }
+ }
+ 
++zx::time HidMouse::SendReportToAllReaders() {
++  zx::time event_time = HidDevice<MouseReport>::SendReportToAllReaders();
++  // Movement and wheel are relative: they apply to one report only. Buttons
++  // are state and stay as they are until the next EV_KEY.
++  report_.rel_x = 0;
++  report_.rel_y = 0;
++  report_.rel_wheel = 0;
++  return event_time;
++}
++
+ void HidMouse::ReceiveEvent(virtio_input_event_t* event) {
+   switch (event->type) {
+     case VIRTIO_INPUT_EV_KEY:
+diff --git a/src/ui/input/drivers/virtio/cpp/input_mouse.h b/src/ui/input/drivers/virtio/cpp/input_mouse.h
+index 8bc29f9336c..ad6db91429e 100644
+--- a/src/ui/input/drivers/virtio/cpp/input_mouse.h
++++ b/src/ui/input/drivers/virtio/cpp/input_mouse.h
+@@ -21,9 +21,12 @@ struct MouseReport {
+     kMaxButtonCount = 3,
+   };
+   std::array<bool, kMaxButtonCount> buttons = {false, false, false};
+-  int16_t rel_x;
+-  int16_t rel_y;
+-  int16_t rel_wheel;
++  // Relative motion accumulated since the last report. Virtio sends EV_REL
++  // events only for the axes that changed, so these are cleared after each
++  // report (EV_SYN); otherwise a report would repeat the previous motion.
++  int16_t rel_x = 0;
++  int16_t rel_y = 0;
++  int16_t rel_wheel = 0;
+ 
+   void ToFidlInputReport(
+       fidl::WireTableBuilder<::fuchsia_input_report::wire::InputReport>& input_report,
+@@ -37,6 +40,7 @@ class HidMouse : public HidDevice<MouseReport> {
+ 
+   fuchsia_input_report::wire::DeviceDescriptor GetDescriptor(fidl::AnyArena& allocator) override;
+   void ReceiveEvent(virtio_input_event_t* event) override;
++  zx::time SendReportToAllReaders() override;
+ 
+  private:
+   void ReceiveRelEvent(virtio_input_event_t* event);
+diff --git a/src/ui/input/drivers/virtio/cpp/input_test.cc b/src/ui/input/drivers/virtio/cpp/input_test.cc
+index 1df381d90e0..148f71caca7 100644
+--- a/src/ui/input/drivers/virtio/cpp/input_test.cc
++++ b/src/ui/input/drivers/virtio/cpp/input_test.cc
+@@ -543,6 +543,54 @@ TEST_F(VirtioInputTest, MouseTest) {
+   EXPECT_EQ(input_report_loop_.Run(), ZX_ERR_CANCELED);
+ }
+ 
++// Virtio sends EV_REL events only for the axes that changed, so motion and
++// wheel must not carry over from one report to the next: a wheel tick followed
++// by pointer movement must not scroll again, and a vertical move must not
++// repeat the previous horizontal one.
++TEST_F(VirtioInputTest, MouseRelativeAxesResetAfterReport) {
++  async_patterns::TestDispatcherBound<HidMouse> hid_mouse{
++      loop_.dispatcher(), std::in_place, std::string("test_product"), std::string("test_serial")};
++  std::shared_ptr<ReaderV2EventHandler> event_handler =
++      std::make_shared<ReaderV2EventHandler>(nullptr);
++  fidl::WireClient<fuchsia_input_report::InputReportsReaderV2> reader =
++      GetReader(hid_mouse, event_handler);
++
++  struct Expected {
++    int64_t x, y, wheel;
++  };
++  auto send_and_expect = [&](std::vector<virtio_input_event_t> events, Expected expected) {
++    for (auto& event : events) {
++      hid_mouse.SyncCall([&](HidDeviceBase* device) { device->ReceiveEvent(&event); });
++    }
++    event_handler->SetCallback(
++        [&](fidl::WireEvent<fuchsia_input_report::InputReportsReaderV2::OnInputReports>* event) {
++          ASSERT_EQ(event->reports.size(), 1u);
++          const auto& mouse_report = event->reports[0].mouse();
++          ASSERT_TRUE(mouse_report.has_movement_x());
++          ASSERT_TRUE(mouse_report.has_movement_y());
++          ASSERT_TRUE(mouse_report.has_scroll_v());
++          EXPECT_EQ(mouse_report.movement_x(), expected.x);
++          EXPECT_EQ(mouse_report.movement_y(), expected.y);
++          EXPECT_EQ(mouse_report.scroll_v(), expected.wheel);
++          input_report_loop_.Quit();
++        });
++    hid_mouse.SyncCall(&HidDeviceBase::SendReportToAllReaders);
++    EXPECT_EQ(input_report_loop_.Run(), ZX_ERR_CANCELED);
++    EXPECT_OK(input_report_loop_.ResetQuit());
++  };
++  auto rel = [](uint16_t code, int32_t value) {
++    return virtio_input_event_t{
++        .type = VIRTIO_INPUT_EV_REL, .code = code, .value = static_cast<uint32_t>(value)};
++  };
++
++  // Nothing received yet: no motion.
++  send_and_expect({}, {0, 0, 0});
++  send_and_expect({rel(VIRTIO_INPUT_EV_REL_WHEEL, -1)}, {0, 0, -1});
++  send_and_expect({rel(VIRTIO_INPUT_EV_REL_X, 5), rel(VIRTIO_INPUT_EV_REL_Y, -3)}, {5, -3, 0});
++  send_and_expect({rel(VIRTIO_INPUT_EV_REL_Y, 7)}, {0, 7, 0});
++  send_and_expect({rel(VIRTIO_INPUT_EV_REL_X, 2), rel(VIRTIO_INPUT_EV_REL_X, 3)}, {5, 0, 0});
++}
++
+ TEST_F(VirtioInputTest, KeyboardReportDescriptor) {
+   HidKeyboard hid_keyboard(std::string("test_product"), std::string("test_serial"));
+   fidl::Arena<> allocator;
+-- 
+2.56.1.839.g22a8290db9-goog
+

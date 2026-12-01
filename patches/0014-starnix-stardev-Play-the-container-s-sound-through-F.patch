@@ -1,0 +1,484 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Subject: [PATCH 14/16] [starnix][stardev] Play the container's sound through
+ Fuchsia
+
+Starnix has no ALSA devices. Add an audio bridge to the stardev
+package, started by the workbench session next to the container: it
+reads raw PCM (s16le, stereo, 48 kHz) from 127.0.0.1:4714, where
+PulseAudio in the container serves a null sink's monitor
+(module-simple-protocol-tcp; Starnix shares the network stack), and
+writes it into the ring buffer of the first non-virtual audio output
+(/dev/class/audio-output, fuchsia.hardware.audio.StreamConfig) a little
+ahead of the hardware, filling in silence when nothing plays.
+
+session_manager offers the session the audio-output device class
+(dev-audio-output) for it.
+
+Test: QEMU with intel-hda, hda-duplex and a wav audiodev; `play -n
+      synth 3 sine 440` in the container records a 440 Hz tone.
+---
+ .../workbench_session/meta/stardev.shard.cml  |  17 ++
+ .../session_manager/meta/session_manager.cml  |   1 +
+ .../meta/session_manager.cml.golden           |   1 +
+ .../meta/session_manager.core_shard.cml       |   7 +
+ src/starnix/containers/stardev/BUILD.gn       |   4 +
+ .../containers/stardev/audio_bridge/BUILD.gn  |  27 ++
+ .../audio_bridge/meta/audio_bridge.cml        |  23 ++
+ .../stardev/audio_bridge/src/main.rs          | 289 ++++++++++++++++++
+ 8 files changed, 369 insertions(+)
+ create mode 100644 src/starnix/containers/stardev/audio_bridge/BUILD.gn
+ create mode 100644 src/starnix/containers/stardev/audio_bridge/meta/audio_bridge.cml
+ create mode 100644 src/starnix/containers/stardev/audio_bridge/src/main.rs
+
+diff --git a/products/workbench/workbench_session/meta/stardev.shard.cml b/products/workbench/workbench_session/meta/stardev.shard.cml
+index 335e01144a6..f3b29322b23 100644
+--- a/products/workbench/workbench_session/meta/stardev.shard.cml
++++ b/products/workbench/workbench_session/meta/stardev.shard.cml
+@@ -13,6 +13,13 @@
+             url: "fuchsia-pkg://fuchsia.com/stardev#meta/stardev_container.cm",
+             startup: "eager",
+         },
++        {
++            // Plays the container's sound (PulseAudio on a local TCP port)
++            // through the first audio output.
++            name: "audio_bridge",
++            url: "fuchsia-pkg://fuchsia.com/stardev#meta/audio_bridge.cm",
++            startup: "eager",
++        },
+     ],
+     offer: [
+         {
+@@ -49,6 +56,16 @@
+             from: "parent/diagnostics",
+             to: [ "#container" ],
+         },
++        {
++            protocol: [ "fuchsia.posix.socket.Provider" ],
++            from: "parent",
++            to: [ "#audio_bridge" ],
++        },
++        {
++            directory: "dev-audio-output",
++            from: "parent",
++            to: [ "#audio_bridge" ],
++        },
+         {
+             storage: "data",
+             from: "parent",
+diff --git a/src/session/bin/session_manager/meta/session_manager.cml b/src/session/bin/session_manager/meta/session_manager.cml
+index 96d932c4dec..f62bfbe011b 100644
+--- a/src/session/bin/session_manager/meta/session_manager.cml
++++ b/src/session/bin/session_manager/meta/session_manager.cml
+@@ -549,6 +549,7 @@
+             // TODO(https://fxbug.dev/324273348): Remove this capability once the clients have
+             // been migrated to services. The service capability has been added below.
+             directory: [
++                "dev-audio-output",
+                 "dev-backlight",
+                 "dev-battery",
+                 "dev-gpu",
+diff --git a/src/session/bin/session_manager/meta/session_manager.cml.golden b/src/session/bin/session_manager/meta/session_manager.cml.golden
+index 96d932c4dec..f62bfbe011b 100644
+--- a/src/session/bin/session_manager/meta/session_manager.cml.golden
++++ b/src/session/bin/session_manager/meta/session_manager.cml.golden
+@@ -549,6 +549,7 @@
+             // TODO(https://fxbug.dev/324273348): Remove this capability once the clients have
+             // been migrated to services. The service capability has been added below.
+             directory: [
++                "dev-audio-output",
+                 "dev-backlight",
+                 "dev-battery",
+                 "dev-gpu",
+diff --git a/src/session/bin/session_manager/meta/session_manager.core_shard.cml b/src/session/bin/session_manager/meta/session_manager.core_shard.cml
+index 88c26797b9a..a4ae505e495 100644
+--- a/src/session/bin/session_manager/meta/session_manager.core_shard.cml
++++ b/src/session/bin/session_manager/meta/session_manager.core_shard.cml
+@@ -250,6 +250,13 @@
+             to: [ "#session-manager" ],
+             subdir: "battery",
+         },
++        {
++            directory: "dev-class",
++            from: "parent",
++            as: "dev-audio-output",
++            to: [ "#session-manager" ],
++            subdir: "audio-output",
++        },
+         {
+             protocol: [
+                 "fuchsia.device.NameProvider",
+diff --git a/src/starnix/containers/stardev/BUILD.gn b/src/starnix/containers/stardev/BUILD.gn
+index 81a186336d9..5259416a448 100644
+--- a/src/starnix/containers/stardev/BUILD.gn
++++ b/src/starnix/containers/stardev/BUILD.gn
+@@ -27,5 +27,9 @@ if (stardev_path != "") {
+       "ping_group_range:0,4294967294",
+       "rootfs_rw",
+     ]
++
++    # Plays the container's sound; started by the workbench session next to
++    # the container (see //products/workbench/workbench_session).
++    deps = [ "audio_bridge:component" ]
+   }
+ }
+diff --git a/src/starnix/containers/stardev/audio_bridge/BUILD.gn b/src/starnix/containers/stardev/audio_bridge/BUILD.gn
+new file mode 100644
+index 00000000000..7120f901bae
+--- /dev/null
++++ b/src/starnix/containers/stardev/audio_bridge/BUILD.gn
+@@ -0,0 +1,27 @@
++# Copyright 2026 The Fuchsia Authors. All rights reserved.
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++import("//build/components.gni")
++import("//build/rust/rustc_binary.gni")
++
++rustc_binary("bin") {
++  output_name = "stardev_audio_bridge"
++  edition = "2024"
++  sources = [ "src/main.rs" ]
++  deps = [
++    "//sdk/fidl/fuchsia.hardware.audio:fuchsia.hardware.audio_rust",
++    "//sdk/rust/zx",
++    "//src/lib/fidl/rust/fidl",
++    "//src/lib/fuchsia",
++    "//src/lib/fuchsia-component",
++    "//third_party/rust_crates:anyhow",
++    "//third_party/rust_crates:log",
++  ]
++}
++
++fuchsia_component("component") {
++  component_name = "audio_bridge"
++  manifest = "meta/audio_bridge.cml"
++  deps = [ ":bin" ]
++}
+diff --git a/src/starnix/containers/stardev/audio_bridge/meta/audio_bridge.cml b/src/starnix/containers/stardev/audio_bridge/meta/audio_bridge.cml
+new file mode 100644
+index 00000000000..00793e947b7
+--- /dev/null
++++ b/src/starnix/containers/stardev/audio_bridge/meta/audio_bridge.cml
+@@ -0,0 +1,23 @@
++// Copyright 2026 The Fuchsia Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Plays the sound of the stardev container: reads raw PCM from PulseAudio in
++// the container over a loopback TCP connection and writes it to the ring
++// buffer of the first audio output device.
++{
++    include: [ "syslog/client.shard.cml" ],
++    program: {
++        runner: "elf",
++        binary: "bin/stardev_audio_bridge",
++        args: [ "4714" ],
++    },
++    use: [
++        {
++            directory: "dev-audio-output",
++            rights: [ "r*" ],
++            path: "/dev/class/audio-output",
++        },
++        { protocol: "fuchsia.posix.socket.Provider" },
++    ],
++}
+diff --git a/src/starnix/containers/stardev/audio_bridge/src/main.rs b/src/starnix/containers/stardev/audio_bridge/src/main.rs
+new file mode 100644
+index 00000000000..db9701c3370
+--- /dev/null
++++ b/src/starnix/containers/stardev/audio_bridge/src/main.rs
+@@ -0,0 +1,289 @@
++// Copyright 2026 The Fuchsia Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++//! Plays the sound of the Linux container through the first audio output
++//! device.
++//!
++//! Starnix has no ALSA devices, so the container runs PulseAudio with a null
++//! sink and serves the sink's monitor as raw PCM (signed 16-bit little-endian,
++//! 2 channels, 48 kHz) on a local TCP port (`module-simple-protocol-tcp`).
++//! Starnix shares Fuchsia's network stack, so this component connects to that
++//! port on the loopback address, and copies what it reads into the ring buffer
++//! of an audio output (`/dev/class/audio-output`, `fuchsia.hardware.audio`),
++//! a little ahead of the position the hardware is reading. When no sound
++//! arrives it writes silence.
++
++use anyhow::{Context, Error, anyhow, bail};
++use fidl::endpoints::{create_sync_proxy, ServerEnd};
++use fidl_fuchsia_hardware_audio as fhaudio;
++use std::collections::VecDeque;
++use std::io::Read;
++use std::net::{SocketAddr, TcpStream};
++use std::sync::{Arc, Mutex};
++use std::time::Duration;
++
++const DEVICE_DIR: &str = "/dev/class/audio-output";
++const CHANNELS: u8 = 2;
++const BYTES_PER_SAMPLE: u8 = 2;
++const FRAME_RATE: u32 = 48000;
++const FRAME_BYTES: usize = CHANNELS as usize * BYTES_PER_SAMPLE as usize;
++
++/// How often the ring buffer is refilled.
++const WAKEUP: Duration = Duration::from_millis(10);
++/// How far ahead of the hardware's read position the ring buffer is filled,
++/// on top of the driver's transfer size.
++const LEAD: Duration = Duration::from_millis(60);
++/// Sound buffered after an underrun before playing again (absorbs network and
++/// PulseAudio jitter).
++const PREBUFFER: Duration = Duration::from_millis(40);
++/// Older sound is dropped beyond this, to bound the latency.
++const MAX_QUEUED: Duration = Duration::from_millis(250);
++
++fn frames(duration: Duration) -> u64 {
++    duration.as_nanos() as u64 * FRAME_RATE as u64 / 1_000_000_000
++}
++
++#[derive(Default)]
++struct Queue {
++    bytes: VecDeque<u8>,
++    playing: bool,
++}
++
++#[fuchsia::main(logging_tags = ["audio_bridge"])]
++fn main() -> Result<(), Error> {
++    let port: u16 = std::env::args().nth(1).and_then(|p| p.parse().ok()).unwrap_or(4714);
++    let queue = Arc::new(Mutex::new(Queue::default()));
++    {
++        let queue = queue.clone();
++        std::thread::spawn(move || receive(port, queue));
++    }
++    loop {
++        if let Err(e) = play(&queue) {
++            log::warn!("audio output: {e:#}");
++        }
++        std::thread::sleep(Duration::from_secs(2));
++    }
++}
++
++/// Keeps a connection to the container's PCM port and appends what it reads to
++/// `queue`.
++fn receive(port: u16, queue: Arc<Mutex<Queue>>) {
++    let addr = SocketAddr::from(([127, 0, 0, 1], port));
++    let max_bytes = frames(MAX_QUEUED) as usize * FRAME_BYTES;
++    let mut connected_once = false;
++    loop {
++        let mut stream = match TcpStream::connect_timeout(&addr, Duration::from_secs(2)) {
++            Ok(s) => s,
++            Err(_) => {
++                std::thread::sleep(Duration::from_secs(1));
++                continue;
++            }
++        };
++        if !connected_once {
++            log::info!("receiving sound from {addr}");
++            connected_once = true;
++        }
++        let _ = stream.set_nodelay(true);
++        let mut buf = [0u8; 4096];
++        loop {
++            match stream.read(&mut buf) {
++                Ok(0) | Err(_) => break,
++                Ok(n) => {
++                    let mut q = queue.lock().unwrap();
++                    q.bytes.extend(&buf[..n]);
++                    if q.bytes.len() > max_bytes {
++                        // Keep whole frames.
++                        let excess = (q.bytes.len() - max_bytes) / FRAME_BYTES * FRAME_BYTES;
++                        q.bytes.drain(..excess);
++                    }
++                }
++            }
++        }
++        std::thread::sleep(Duration::from_millis(500));
++    }
++}
++
++/// Finds an output device, starts its ring buffer and keeps it filled from
++/// `queue` until something fails.
++fn play(queue: &Arc<Mutex<Queue>>) -> Result<(), Error> {
++    let (path, stream_config) = loop {
++        if let Some(found) = find_output() {
++            break found;
++        }
++        std::thread::sleep(Duration::from_secs(1));
++    };
++
++    let formats = stream_config
++        .get_supported_formats(zx::MonotonicInstant::INFINITE)
++        .context("GetSupportedFormats")?;
++    if !formats.iter().any(supports_our_format) {
++        bail!("{path}: no support for 48 kHz stereo 16-bit PCM: {formats:?}");
++    }
++
++    let _ = stream_config.set_gain(&fhaudio::GainState {
++        muted: Some(false),
++        gain_db: Some(0.0),
++        ..Default::default()
++    });
++
++    let (ring_buffer, rb_server) = create_sync_proxy::<fhaudio::RingBufferMarker>();
++    stream_config
++        .create_ring_buffer(
++            &fhaudio::Format {
++                pcm_format: Some(fhaudio::PcmFormat {
++                    number_of_channels: CHANNELS,
++                    sample_format: fhaudio::SampleFormat::PcmSigned,
++                    bytes_per_sample: BYTES_PER_SAMPLE,
++                    valid_bits_per_sample: BYTES_PER_SAMPLE * 8,
++                    frame_rate: FRAME_RATE,
++                }),
++                ..Default::default()
++            },
++            rb_server,
++        )
++        .context("CreateRingBuffer")?;
++
++    let props = ring_buffer.get_properties(zx::MonotonicInstant::INFINITE).context("GetProperties")?;
++    let transfer_frames =
++        props.driver_transfer_bytes.unwrap_or(0) as u64 / FRAME_BYTES as u64;
++    let flush = props.needs_cache_flush_or_invalidate.unwrap_or(false);
++
++    let min_frames = frames(Duration::from_millis(250)) as u32;
++    let (num_frames, vmo) = ring_buffer
++        .get_vmo(min_frames, 0, zx::MonotonicInstant::INFINITE)
++        .context("GetVmo")?
++        .map_err(|e| anyhow!("GetVmo: {e:?}"))?;
++    let num_frames = num_frames as u64;
++    let vmo = zx::Vmo::from(vmo);
++    let lead_frames = transfer_frames + frames(LEAD);
++    if lead_frames + frames(WAKEUP) * 2 >= num_frames {
++        bail!("ring buffer of {num_frames} frames is too small (transfer {transfer_frames})");
++    }
++
++    // Start from silence.
++    vmo.write(&vec![0u8; num_frames as usize * FRAME_BYTES], 0)?;
++    let start = ring_buffer.start(zx::MonotonicInstant::INFINITE).context("Start")?;
++    log::info!(
++        "playing to {path}: {num_frames} frames, transfer {transfer_frames} frames, \
++         turn-on delay {:?} ns",
++        props.turn_on_delay
++    );
++
++    let prebuffer_bytes = frames(PREBUFFER) as usize * FRAME_BYTES;
++    // The hardware reads frame `(now - start) * rate`; write up to `lead`
++    // frames past that.
++    let mut next_frame = lead_frames;
++    let mut buf = Vec::new();
++    loop {
++        std::thread::sleep(WAKEUP);
++        let now = zx::MonotonicInstant::get();
++        let elapsed = (now.into_nanos() - start).max(0) as u64;
++        let read_frame = elapsed * FRAME_RATE as u64 / 1_000_000_000;
++        let target = read_frame + lead_frames;
++        if next_frame < read_frame + transfer_frames {
++            // Woke up too late: skip ahead rather than write where the
++            // hardware has already been.
++            next_frame = read_frame + transfer_frames;
++        }
++        if target <= next_frame {
++            continue;
++        }
++        let count = (target - next_frame) as usize;
++        buf.clear();
++        buf.resize(count * FRAME_BYTES, 0);
++        {
++            let mut q = queue.lock().unwrap();
++            if !q.playing && q.bytes.len() >= prebuffer_bytes {
++                q.playing = true;
++            }
++            if q.playing {
++                let n = q.bytes.len().min(buf.len()) / FRAME_BYTES * FRAME_BYTES;
++                for (dst, src) in buf[..n].iter_mut().zip(q.bytes.drain(..n)) {
++                    *dst = src;
++                }
++                if n < buf.len() {
++                    q.playing = false;
++                }
++            }
++        }
++        write_ring(&vmo, num_frames, next_frame, &buf, flush)?;
++        next_frame = target;
++    }
++}
++
++/// Returns the first audio output that isn't a virtual-audio device.
++fn find_output() -> Option<(String, fhaudio::StreamConfigSynchronousProxy)> {
++    let mut names: Vec<String> = std::fs::read_dir(DEVICE_DIR)
++        .ok()?
++        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
++        .collect();
++    names.sort();
++    for name in names {
++        for path in [format!("{DEVICE_DIR}/{name}/device_protocol"), format!("{DEVICE_DIR}/{name}")]
++        {
++            let Ok((stream_config, props)) = connect_stream_config(&path) else { continue };
++            let manufacturer = props.manufacturer.unwrap_or_default();
++            if manufacturer.contains("Virtual") {
++                break;
++            }
++            log::info!(
++                "audio output {path}: {manufacturer} {}",
++                props.product.unwrap_or_default()
++            );
++            return Some((path, stream_config));
++        }
++    }
++    None
++}
++
++fn connect_stream_config(
++    path: &str,
++) -> Result<(fhaudio::StreamConfigSynchronousProxy, fhaudio::StreamProperties), Error> {
++    let (connector, server) = create_sync_proxy::<fhaudio::StreamConfigConnectorMarker>();
++    fuchsia_component::client::connect_channel_to_protocol_at_path(server.into_channel(), path)?;
++    let (stream_config, sc_server) = create_sync_proxy::<fhaudio::StreamConfigMarker>();
++    connector.connect(ServerEnd::from(sc_server.into_channel()))?;
++    // Fails if `path` isn't a StreamConfigConnector.
++    let props = stream_config
++        .get_properties(zx::MonotonicInstant::after(zx::MonotonicDuration::from_seconds(5)))?;
++    Ok((stream_config, props))
++}
++
++fn supports_our_format(f: &fhaudio::SupportedFormats) -> bool {
++    let Some(p) = &f.pcm_supported_formats else { return false };
++    let has = |v: &Option<Vec<u8>>, x: u8| v.as_ref().is_some_and(|v| v.contains(&x));
++    p.channel_sets.as_ref().is_some_and(|c| {
++        c.iter().any(|s| s.attributes.as_ref().is_some_and(|a| a.len() == CHANNELS as usize))
++    }) && p
++        .sample_formats
++        .as_ref()
++        .is_some_and(|s| s.contains(&fhaudio::SampleFormat::PcmSigned))
++        && has(&p.bytes_per_sample, BYTES_PER_SAMPLE)
++        && has(&p.valid_bits_per_sample, BYTES_PER_SAMPLE * 8)
++        && p.frame_rates.as_ref().is_some_and(|r| r.contains(&FRAME_RATE))
++}
++
++/// Writes `data` (whole frames) at running frame `frame` of the ring buffer.
++fn write_ring(
++    vmo: &zx::Vmo,
++    num_frames: u64,
++    frame: u64,
++    data: &[u8],
++    flush: bool,
++) -> Result<(), Error> {
++    let ring_bytes = num_frames * FRAME_BYTES as u64;
++    let offset = (frame % num_frames) * FRAME_BYTES as u64;
++    let first = (ring_bytes - offset).min(data.len() as u64) as usize;
++    vmo.write(&data[..first], offset)?;
++    if flush {
++        vmo.op_range(zx::VmoOp::CACHE_CLEAN, offset, first as u64)?;
++    }
++    if first < data.len() {
++        vmo.write(&data[first..], 0)?;
++        if flush {
++            vmo.op_range(zx::VmoOp::CACHE_CLEAN, 0, (data.len() - first) as u64)?;
++        }
++    }
++    Ok(())
++}
+-- 
+2.56.1.839.g22a8290db9-goog
+

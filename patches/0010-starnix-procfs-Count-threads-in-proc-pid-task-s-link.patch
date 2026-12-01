@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Subject: [PATCH 10/10] [starnix][procfs] Count threads in /proc/<pid>/task's
+ link count
+
+On Linux, the link count of /proc/<pid>/task is 2 plus the number of
+threads (each thread's directory has a ".." entry). Starnix reported a
+fixed 2.
+
+Chromium relies on it: its zygote checks that it is single-threaded
+with `fstatat(proc_fd, "self/task/")` and CHECKs that the link count is
+at least 3, so both zygotes crashed at startup and the browser failed to
+launch its GPU process ("GPU process isn't usable. Goodbye.").
+
+Refresh the link count from the thread group whenever the node's info
+is read.
+
+Test: `stat -c %h /proc/self/task` prints 3 in the Debian container,
+and Chromium 150 starts and loads Wikipedia.
+
+---
+ src/starnix/modules/procfs/pid_directory.rs | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/src/starnix/modules/procfs/pid_directory.rs b/src/starnix/modules/procfs/pid_directory.rs
+index 018ba31261c..c6eefdb8b73 100644
+--- a/src/starnix/modules/procfs/pid_directory.rs
++++ b/src/starnix/modules/procfs/pid_directory.rs
+@@ -263,6 +263,7 @@ macro_rules! task_dir_impl_readonly {
+         ) -> Result<LockDepReadGuard<'a, FsNodeInfo>, Errno> {
+             if let Some(target_task) = resolve_visible_task(&self.target, current_task, node)? {
+                 update_task_node_info(node, &target_task);
++                self.refresh_link_count(node, &target_task);
+             }
+             Ok(info.read())
+         }
+@@ -271,6 +272,11 @@ macro_rules! task_dir_impl_readonly {
+     };
+ }
+ 
++impl TaskDirectoryNode {
++    /// `/proc/<pid>` keeps the default directory link count.
++    fn refresh_link_count(&self, _node: &FsNode, _task: &Task) {}
++}
++
+ impl FsNodeOps for TaskDirectoryNode {
+     task_dir_impl_readonly!();
+ 
+@@ -1247,6 +1253,19 @@ impl TaskListDirectory {
+     }
+ }
+ 
++impl TaskListDirectory {
++    /// Like Linux, `/proc/<pid>/task` has a link count of 2 (`.` and the entry in its parent)
++    /// plus one per thread, since each thread's directory has a `..` entry. Programs use it to
++    /// count threads cheaply: Chromium's zygote checks that it is single-threaded with
++    /// `fstatat("self/task")`, and aborts if the count is below 3.
++    fn refresh_link_count(&self, node: &FsNode, task: &Task) {
++        let link_count = 2 + task.thread_group().read().task_ids().count();
++        if node.info().link_count != link_count {
++            node.update_info(|info| info.link_count = link_count);
++        }
++    }
++}
++
+ impl FsNodeOps for TaskListDirectory {
+     task_dir_impl_readonly!();
+ 
+-- 
+2.56.1.839.g22a8290db9-goog
+

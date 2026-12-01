@@ -1,0 +1,17 @@
+#!/usr/bin/pulseaudio -nF
+# PulseAudio for the Starnix container (system mode, starnix-pulseaudio.service).
+#
+# Starnix has no ALSA sound devices. Applications play to a null sink, whose
+# monitor is served as raw PCM (s16le, 2 channels, 48 kHz) on 127.0.0.1:4714.
+# Fuchsia's stardev audio bridge, which shares the network stack, reads it
+# from there and plays it on Fuchsia's audio output.
+#
+# Clients connect over loopback TCP (client.conf.d/starnix.conf): over the Unix
+# socket, connections of busy clients such as Chocolate Doom broke after a few
+# seconds to a minute under Starnix (EPIPE on both ends; not understood yet).
+# The Unix socket stays for clients that ask for it.
+load-module module-native-protocol-unix auth-anonymous=1
+load-module module-native-protocol-tcp listen=127.0.0.1 port=4713 auth-anonymous=1
+load-module module-null-sink sink_name=fuchsia sink_properties=device.description=Fuchsia rate=48000 channels=2 format=s16le
+set-default-sink fuchsia
+load-module module-simple-protocol-tcp listen=127.0.0.1 port=4714 source=fuchsia.monitor record=true playback=false rate=48000 channels=2 format=s16le

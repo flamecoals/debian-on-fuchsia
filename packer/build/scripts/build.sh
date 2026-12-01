@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Brings the Fuchsia checkout up to date (optionally pinned to an integration
+# commit), applies this repo's patches, builds the graphical Debian Starnix
+# container image, builds Fuchsia, and exports a zip for a plain QEMU and
+# (optionally) an emulator bundle, following
+# https://fuchsia.dev/fuchsia-src/get-started/build_fuchsia
+#
+# Runs as root; the Fuchsia build itself runs as the unprivileged build user.
+# Expects this repo's patches/, rootfs/, scripts/ and emulator/ in $REPO_DIR.
+#
+# Environment:
+#   ARCH                  x64 (default) or arm64: the Debian image's
+#                         architecture. It must match the board in FX_SET_ARGS.
+#                         arm64 builds the Debian image with qemu-user.
+#   FX_SET_ARGS           arguments to `fx set` (PRODUCT.BOARD and flags)
+#   EXPORT_PATH           emulator bundle to write; empty to skip it
+#   EXPORT_QEMU_ZIP_PATH  QEMU zip to write
+set -eo pipefail
+
+FUCHSIA_USER="${FUCHSIA_USER:-fuchsia}"
+INTEGRATION_REVISION="${INTEGRATION_REVISION-}"
+FX_SET_ARGS="${FX_SET_ARGS:?}"
+REPO_DIR="${REPO_DIR:-/tmp/debian-on-fuchsia}"
+EXPORT_PATH="${EXPORT_PATH-/tmp/fuchsia-emulator.tar.zst}"
+EXPORT_QEMU_ZIP_PATH="${EXPORT_QEMU_ZIP_PATH:-/tmp/fuchsia-qemu.zip}"
+ROOTFS_SUITE="${ROOTFS_SUITE:-bookworm}"
+ARCH="${ARCH:-x64}"
+
+case "$ARCH" in
+  x64) debian_arch=amd64 ;;
+  arm64) debian_arch=arm64 ;;
+  *) echo "ARCH must be x64 or arm64, not '$ARCH'" >&2; exit 1 ;;
+esac
+
+# 1. Debian root filesystem for the Starnix container. mmdebstrap runs in root
+#    mode here, so it needs neither Docker nor user namespaces.
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y --no-install-recommends mmdebstrap zstd python3 zip
+if [[ "$debian_arch" != "$(dpkg --print-architecture)" ]]; then
+  # mmdebstrap runs the image's maintainer scripts and rootfs/hooks in a
+  # chroot, so a foreign image needs qemu-user registered with binfmt_misc,
+  # with the F flag so the interpreter works inside the chroot. mmdebstrap
+  # checks that with arch-test.
+  apt-get install -y --no-install-recommends qemu-user-static binfmt-support arch-test
+  binfmt=/proc/sys/fs/binfmt_misc
+  # In a container (packer/local*), binfmt_misc may not be mounted, and
+  # systemd isn't there to register the interpreters. Rootless containers on
+  # Linux 6.7 or newer get their own binfmt_misc instance.
+  [[ -e "$binfmt/register" ]] || mount -t binfmt_misc binfmt_misc "$binfmt"
+  qemu_arch="$(case "$debian_arch" in arm64) echo aarch64 ;; esac)"
+  if [[ ! -e "$binfmt/qemu-$qemu_arch" ]]; then
+    update-binfmts --enable "qemu-$qemu_arch" 2>/dev/null || true
+  fi
+  if [[ ! -e "$binfmt/qemu-$qemu_arch" ]]; then
+    conf="$(ls /usr/lib/binfmt.d/qemu-"$qemu_arch".conf 2>/dev/null || true)"
+    [[ -n "$conf" ]] && grep -v '^#' "$conf" | head -1 > "$binfmt/register"
+  fi
+  cat "$binfmt/qemu-$qemu_arch"
+fi
+rm -rf /var/lib/apt/lists/*
+chmod -R a+rX "$REPO_DIR"
+ARCH="$debian_arch" SUITE="$ROOTFS_SUITE" \
+  "$REPO_DIR/rootfs/build-rootfs.sh" /tmp/debian_upstream.tar
+chown "$FUCHSIA_USER:" /tmp/debian_upstream.tar
+for f in "$EXPORT_PATH" "$EXPORT_QEMU_ZIP_PATH"; do
+  [[ -n "$f" ]] || continue
+  touch "$f"
+  chown "$FUCHSIA_USER:" "$f"
+done
+
+# 2-4. Sync, patch, build and export as the build user.
+runuser -l "$FUCHSIA_USER" -c "FX_SET_ARGS='$FX_SET_ARGS' INTEGRATION_REVISION='$INTEGRATION_REVISION' REPO_DIR='$REPO_DIR' EXPORT_PATH='$EXPORT_PATH' EXPORT_QEMU_ZIP_PATH='$EXPORT_QEMU_ZIP_PATH' bash -s" <<'EOF'
+set -eo pipefail
+
+cd ~/fuchsia
+
+# Pin to INTEGRATION_REVISION when set, so the checkout can be reproduced;
+# otherwise follow the latest integration commit.
+if [[ -n "$INTEGRATION_REVISION" ]]; then
+  git -C integration fetch --quiet origin
+  git -C integration checkout --quiet --detach "$INTEGRATION_REVISION"
+  jiri update -local-manifest-project=integration
+else
+  jiri update
+fi
+echo "integration revision: $(git -C integration rev-parse HEAD)"
+echo "fuchsia revision: $(git rev-parse HEAD)"
+
+# Apply the patches on a local branch; `git am` keeps each patch's author.
+git checkout --quiet -B debian-gui
+git -c user.name="debian-on-fuchsia" -c user.email="debian-on-fuchsia@localhost" \
+  am --3way "$REPO_DIR"/patches/*.patch
+git log --oneline -n "$(ls "$REPO_DIR"/patches/*.patch | wc -l)"
+
+# The container image and an assembly override that puts it in the base image.
+mkdir -p local
+mv /tmp/debian_upstream.tar local/debian_upstream.tar
+cat > local/BUILD.gn <<'GN'
+import("//build/assembly/developer_overrides.gni")
+
+assembly_developer_overrides("debian_gui") {
+  base_packages = [ "//src/starnix/containers/stardev:pkg" ]
+
+  # Scenic needs a Vulkan driver, and QEMU's virtio-gpu has none: use
+  # lavapipe (Mesa's CPU Vulkan). It's the default on x64 eng builds already;
+  # arm64 builds default to GPU (Magma) drivers only.
+  platform = {
+    graphics = {
+      vulkan_icd = {
+        allow_lavapipe = true
+      }
+    }
+  }
+}
+GN
+
+# Word-split on purpose: FX_SET_ARGS holds PRODUCT.BOARD plus flags.
+fx set $FX_SET_ARGS
+fx build
+
+if [[ -n "$EXPORT_PATH" ]]; then
+  "$REPO_DIR/scripts/export-emulator.sh" "$EXPORT_PATH"
+fi
+"$REPO_DIR/scripts/export-qemu-zip.sh" "$EXPORT_QEMU_ZIP_PATH"
+EOF

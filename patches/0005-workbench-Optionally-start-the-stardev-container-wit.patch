@@ -1,0 +1,261 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Subject: [PATCH 05/10] [workbench] Optionally start the stardev container with
+ the session
+
+Add a `workbench_session_autostart_stardev` GN arg. When set, the
+workbench session declares the `stardev` Starnix container as an eager
+child and offers it the tiling window manager's GraphicalPresenter, so a
+graphical Linux userspace in the container (for example Xorg on the
+Starnix framebuffer) shows up as soon as the session starts.
+
+This replaces making the container an unconditional child of the
+session: the default workbench product, which doesn't include stardev,
+is unchanged.
+
+Test: fx set workbench_eng.x64 --with //src/starnix/containers/stardev
+        --args 'stardev_path="//local/debian_upstream.tar"'
+        --args workbench_session_autostart_stardev=true
+        --assembly-override <override with stardev:pkg in base_packages>
+      Booted in ffx emu; Xorg + fluxbox + xterm shown by tiling_wm.
+---
+ products/workbench/workbench_session/BUILD.gn | 14 ++-
+ .../workbench_session/meta/stardev.shard.cml  | 89 +++++++++++++++++++
+ .../meta/workbench_session_with_stardev.cml   | 12 +++
+ src/starnix/containers/stardev/README.md      | 62 ++++++-------
+ 4 files changed, 146 insertions(+), 31 deletions(-)
+ create mode 100644 products/workbench/workbench_session/meta/stardev.shard.cml
+ create mode 100644 products/workbench/workbench_session/meta/workbench_session_with_stardev.cml
+
+diff --git a/products/workbench/workbench_session/BUILD.gn b/products/workbench/workbench_session/BUILD.gn
+index 608bc7d904c..261071d7c86 100644
+--- a/products/workbench/workbench_session/BUILD.gn
++++ b/products/workbench/workbench_session/BUILD.gn
+@@ -6,8 +6,20 @@ import("//build/bazel/bazel_inputs.gni")
+ import("//build/components.gni")
+ import("//build/components/fuchsia_package_archive.gni")
+ 
++declare_args() {
++  # Start the `stardev` Starnix container (//src/starnix/containers/stardev,
++  # see its README) as an eager child of the workbench session, with the
++  # GraphicalPresenter it needs to show a graphical Linux desktop. The stardev
++  # package must be in the product (e.g. via an assembly developer override).
++  workbench_session_autostart_stardev = false
++}
++
+ fuchsia_component_manifest("workbench_session_component_manifest") {
+-  manifest = "meta/workbench_session.cml"
++  if (workbench_session_autostart_stardev) {
++    manifest = "meta/workbench_session_with_stardev.cml"
++  } else {
++    manifest = "meta/workbench_session.cml"
++  }
+   component_name = "workbench_session"
+ }
+ 
+diff --git a/products/workbench/workbench_session/meta/stardev.shard.cml b/products/workbench/workbench_session/meta/stardev.shard.cml
+new file mode 100644
+index 00000000000..335e01144a6
+--- /dev/null
++++ b/products/workbench/workbench_session/meta/stardev.shard.cml
+@@ -0,0 +1,89 @@
++// Copyright 2026 The Fuchsia Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Starts the `stardev` Starnix container (//src/starnix/containers/stardev)
++// when the session starts, and gives it what a graphical Linux userspace
++// needs: the tiling window manager's GraphicalPresenter for the framebuffer
++// view, persistent storage, and the same platform protocols as elements.
++{
++    children: [
++        {
++            name: "container",
++            url: "fuchsia-pkg://fuchsia.com/stardev#meta/stardev_container.cm",
++            startup: "eager",
++        },
++    ],
++    offer: [
++        {
++            protocol: [ "fuchsia.element.GraphicalPresenter" ],
++            from: "#tiling_wm",
++            to: [ "#container" ],
++        },
++        {
++            protocol: [
++                "fuchsia.accessibility.semantics.SemanticsManager",
++                "fuchsia.camera3.DeviceWatcher",
++                "fuchsia.diagnostics.ArchiveAccessor",
++                "fuchsia.fonts.Provider",
++                "fuchsia.intl.PropertyProvider",
++                "fuchsia.media.Audio",
++                "fuchsia.sysmem.Allocator",
++                "fuchsia.sysmem2.Allocator",
++                "fuchsia.tracing.provider.Registry",
++                "fuchsia.ui.composition.Allocator",
++                "fuchsia.ui.composition.Flatland",
++                "fuchsia.ui.composition.FlatlandFactory",
++                "fuchsia.ui.composition.internal.ScreenCapture",
++                "fuchsia.ui.composition.ScreenCapture",
++                "fuchsia.ui.display.singleton.Info",
++                "fuchsia.ui.input.ImeService",
++                "fuchsia.ui.input3.Keyboard",
++                "fuchsia.vulkan.loader.Loader",
++            ],
++            from: "parent",
++            to: [ "#container" ],
++        },
++        {
++            protocol: [ "fuchsia.logger.LogSink" ],
++            from: "parent/diagnostics",
++            to: [ "#container" ],
++        },
++        {
++            storage: "data",
++            from: "parent",
++            to: [ "#container" ],
++        },
++        {
++            protocol: [
++                "fuchsia.audio.device.ControlCreator",
++                "fuchsia.audio.device.Provider",
++                "fuchsia.audio.device.Registry",
++                "fuchsia.net.interfaces.State",
++                "fuchsia.net.routes.StateV4",
++                "fuchsia.net.routes.StateV6",
++                "fuchsia.net.stack.Stack",
++                "fuchsia.paver.Paver",
++                "fuchsia.power.battery.BatteryManager",
++                "fuchsia.update.CommitStatusProvider",
++                "fuchsia.update.installer.Installer",
++                "fuchsia.wlan.wlanix.Wlanix",
++            ],
++            from: "parent",
++            to: [ "#container" ],
++            availability: "same_as_target",
++        },
++        {
++            directory: "dev-bt-hci",
++            from: "parent",
++            to: [ "#container" ],
++            availability: "same_as_target",
++        },
++        {
++            service: "fuchsia.hardware.bluetooth.Service",
++            from: "parent",
++            to: [ "#container" ],
++            availability: "same_as_target",
++        },
++    ],
++}
+diff --git a/products/workbench/workbench_session/meta/workbench_session_with_stardev.cml b/products/workbench/workbench_session/meta/workbench_session_with_stardev.cml
+new file mode 100644
+index 00000000000..48482632497
+--- /dev/null
++++ b/products/workbench/workbench_session/meta/workbench_session_with_stardev.cml
+@@ -0,0 +1,12 @@
++// Copyright 2026 The Fuchsia Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// The workbench session, plus the `stardev` Starnix container started at
++// session startup. Selected by the `workbench_session_autostart_stardev` GN arg.
++{
++    include: [
++        "//products/workbench/workbench_session/meta/stardev.shard.cml",
++        "//products/workbench/workbench_session/meta/workbench_session.cml",
++    ],
++}
+diff --git a/src/starnix/containers/stardev/README.md b/src/starnix/containers/stardev/README.md
+index 84ed446a41d..2a5462c15c3 100644
+--- a/src/starnix/containers/stardev/README.md
++++ b/src/starnix/containers/stardev/README.md
+@@ -69,44 +69,35 @@ $ docker save debian-upstream-gui:latest -o local/debian_upstream.tar
+ 
+ ### Build Fuchsia
+ 
+-Configure the Fuchsia build to include the `stardev` container and point `stardev_path` to your
+-exported archive (either `//local/stardev.tar` or `//local/debian_upstream.tar`):
+-
+-```sh
+-$ fx set workbench_eng.x64 \
+-    --release \
+-    --with //products/workbench/workbench_session:workbench_session \
+-    --with //src/starnix/containers/stardev \
+-    --args 'stardev_path = "//local/debian_upstream.tar"' \
+-    --args 'starnix_enable_console_tool = true'
+-```
+-
+-To have the container baked into the base system image so it starts automatically with the
+-workbench graphical session on boot, ensure `product_assembly_overrides_contents` in `args.gn`
+-includes `//src/starnix/containers/stardev:pkg` in `base_packages`:
++Bake the `stardev` package into the base image, so it does not have to be streamed from a package
++server, with an [assembly developer override](https://fuchsia.dev/fuchsia-src/development/build/software_assembly/developer_overrides).
++Create `//local/BUILD.gn` (`//local` is ignored by git):
+ 
+ ```gn
+-product_assembly_overrides_contents = {
+-  base_packages = [
+-    "//products/workbench/workbench_session:workbench_session",
+-    "//src/starnix/containers/stardev:pkg",
+-  ]
+-  platform = {
+-    starnix = {
+-      enabled = true
+-    }
+-  }
++import("//build/assembly/developer_overrides.gni")
++
++assembly_developer_overrides("stardev_base") {
++  base_packages = [ "//src/starnix/containers/stardev:pkg" ]
+ }
+ ```
+ 
+-Then run the build:
++Configure the build to include the container, point `stardev_path` at your exported archive
++(`//local/stardev.tar` or `//local/debian_upstream.tar`), and start the container with the
++workbench session (`workbench_session_autostart_stardev`):
+ 
+ ```sh
++$ fx set workbench_eng.x64 \
++    --release \
++    --with //src/starnix/containers/stardev \
++    --args 'stardev_path = "//local/debian_upstream.tar"' \
++    --args 'workbench_session_autostart_stardev = true' \
++    --args 'starnix_enable_console_tool = true' \
++    --assembly-override //local:stardev_base
+ $ fx build
+ ```
+ 
+-The `--release` (or `--balanced`) flag is recommended to get reasonable performance for container
+-and graphical workloads.
++The `--release` flag is recommended to get reasonable performance for container and graphical
++workloads.
+ 
+ ### Run the container
+ 
+@@ -118,8 +109,19 @@ Start the Fuchsia emulator with GPU acceleration and user-mode networking:
+ $ ffx emu start --name fuchsia-debian --net user --gpu swiftshader_indirect
+ ```
+ 
+-When configured in `workbench_session`, the `stardev` container starts eagerly on boot and presents
+-the X11 desktop window directly in the emulator display.
++The `stardev` container starts with the workbench session and presents the X11 desktop through
++the tiling window manager.
++
++On a host without KVM, use the QEMU engine with software emulation and a CPU model QEMU's TCG
++can run (the default Haswell model hangs in the boot shim):
++
++```sh
++$ echo '{"args": ["-cpu", "max"]}' > /tmp/tcg.json
++$ ffx emu start --engine qemu --accel none --net user --dev-config /tmp/tcg.json
++```
++
++`ffx target screenshot` keeps the zero alpha byte Xorg writes into XRGB pixels, so the PNG looks
++blank in most viewers until the alpha channel is made opaque.
+ 
+ #### Manual launch in Starnix playground
+ 
+-- 
+2.56.1.839.g22a8290db9-goog
+

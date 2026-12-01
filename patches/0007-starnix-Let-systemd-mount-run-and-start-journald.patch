@@ -1,0 +1,173 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Subject: [PATCH 07/10] [starnix] Let systemd mount /run and start journald
+
+Two gaps stopped Debian's systemd (252) from booting as a container's
+init:
+
+- `mode=` mount options were only accepted with a leading `0`, but
+  Linux parses them as octal either way (`fsparam_u32oct`). systemd
+  mounts `/run` with `mode=755` and `/run/lock` with `mode=1777`, got
+  EINVAL, and froze. `FileMode::from_string` (tmpfs, nmfs) now parses
+  octal with or without the `0`.
+- Unix sockets rejected `SO_TIMESTAMP` with ENOPROTOOPT, and
+  systemd-journald exits when it can't set it on its sockets, so the
+  journal and everything logging to it failed. Unix sockets now record
+  and report the option. No `SCM_TIMESTAMP` control message is attached
+  yet; journald then uses the time it receives each message.
+
+Test: fx build (starnix_uapi and starnix_core unit tests updated:
+  test_file_mode_from_string, test_socket_timestamp_option)
+Test: Debian bookworm with /sbin/init as the stardev init boots to
+  graphical.target in ffx emu; systemd-journald runs.
+---
+ .../kernel/core/vfs/socket/socket_unix.rs     | 53 ++++++++++++++++++-
+ src/starnix/lib/starnix_uapi/src/file_mode.rs | 11 ++--
+ 2 files changed, 57 insertions(+), 7 deletions(-)
+
+diff --git a/src/starnix/kernel/core/vfs/socket/socket_unix.rs b/src/starnix/kernel/core/vfs/socket/socket_unix.rs
+index eef35255ec7..89b6de077e1 100644
+--- a/src/starnix/kernel/core/vfs/socket/socket_unix.rs
++++ b/src/starnix/kernel/core/vfs/socket/socket_unix.rs
+@@ -38,8 +38,8 @@ use starnix_uapi::vfs::FdEvents;
+ use starnix_uapi::{
+     __sk_buff, FIONREAD, SO_ACCEPTCONN, SO_ATTACH_BPF, SO_BROADCAST, SO_ERROR, SO_KEEPALIVE,
+     SO_LINGER, SO_NO_CHECK, SO_PASSCRED, SO_PASSSEC, SO_PEERCRED, SO_PEERSEC, SO_RCVBUF,
+-    SO_REUSEADDR, SO_REUSEPORT, SO_SNDBUF, SOL_SOCKET, errno, error, gid_t, socklen_t, uapi, ucred,
+-    uid_t,
++    SO_REUSEADDR, SO_REUSEPORT, SO_SNDBUF, SO_TIMESTAMP, SOL_SOCKET, errno, error, gid_t,
++    socklen_t, uapi, ucred, uid_t,
+ };
+ use std::sync::Arc;
+ use zerocopy::IntoBytes;
+@@ -142,6 +142,11 @@ struct UnixSocketInner {
+     /// See SO_KEEPALIVE.
+     keepalive: bool,
+ 
++    /// See SO_TIMESTAMP. The option is recorded and reported, but no `SCM_TIMESTAMP` control
++    /// message is attached to received messages; readers such as systemd-journald then use the
++    /// time they receive the message.
++    timestamp: bool,
++
+     /// See SO_ATTACH_BPF.
+     bpf_program: Option<UnixSocketFilter>,
+ 
+@@ -172,6 +177,7 @@ impl UnixSocket {
+                 reuseaddr: false,
+                 reuseport: false,
+                 keepalive: false,
++                timestamp: false,
+                 bpf_program: None,
+                 credentials: None,
+                 state: UnixSocketState::Disconnected,
+@@ -424,6 +430,16 @@ impl UnixSocket {
+         inner.broadcast = broadcast;
+     }
+ 
++    fn get_timestamp(&self) -> bool {
++        let inner = self.lock();
++        inner.timestamp
++    }
++
++    fn set_timestamp(&self, timestamp: bool) {
++        let mut inner = self.lock();
++        inner.timestamp = timestamp;
++    }
++
+     fn get_no_check(&self) -> bool {
+         let inner = self.lock();
+         inner.no_check
+@@ -951,6 +967,10 @@ impl SocketOps for UnixSocket {
+                     let keepalive: u32 = optval.read(current_task)?;
+                     self.set_keepalive(keepalive != 0);
+                 }
++                SO_TIMESTAMP => {
++                    let timestamp: u32 = optval.read(current_task)?;
++                    self.set_timestamp(timestamp != 0);
++                }
+                 SO_ATTACH_BPF => {
+                     let fd: FdNumber = optval.read(current_task)?;
+                     let object = get_bpf_object(current_task, fd)?;
+@@ -1004,6 +1024,7 @@ impl SocketOps for UnixSocket {
+                 SO_REUSEADDR => Ok((self.get_reuseaddr() as u32).as_bytes().to_vec()),
+                 SO_REUSEPORT => Ok((self.get_reuseport() as u32).as_bytes().to_vec()),
+                 SO_KEEPALIVE => Ok((self.get_keepalive() as u32).as_bytes().to_vec()),
++                SO_TIMESTAMP => Ok((self.get_timestamp() as u32).as_bytes().to_vec()),
+                 SO_ERROR => Ok((0u32).as_bytes().to_vec()),
+                 _ => error!(ENOPROTOOPT),
+             },
+@@ -1365,6 +1386,34 @@ mod tests {
+         .await;
+     }
+ 
++    // systemd-journald fails to start if its sockets reject SO_TIMESTAMP.
++    #[::fuchsia::test]
++    async fn test_socket_timestamp_option() {
++        spawn_kernel_and_run(async |current_task| {
++            let socket = Socket::new(
++                &current_task,
++                SocketDomain::Unix,
++                SocketType::Datagram,
++                SocketProtocol::default(),
++                /* kernel_private = */ false,
++            )
++            .expect("Failed to create socket.");
++            let get = || {
++                let bytes = socket.getsockopt(&current_task, SOL_SOCKET, SO_TIMESTAMP, 0).unwrap();
++                u32::from_ne_bytes(bytes.try_into().unwrap())
++            };
++            assert_eq!(get(), 0);
++
++            let opt_size = std::mem::size_of::<u32>();
++            let user_address = map_memory(&current_task, UserAddress::default(), opt_size as u64);
++            current_task.write_memory(user_address, &1u32.to_ne_bytes()).unwrap();
++            let user_buffer = UserBuffer { address: user_address, length: opt_size };
++            socket.setsockopt(&current_task, SOL_SOCKET, SO_TIMESTAMP, user_buffer.into()).unwrap();
++            assert_eq!(get(), 1);
++        })
++        .await;
++    }
++
+     #[::fuchsia::test]
+     async fn test_datagram_socket_disconnect_af_unspec() {
+         spawn_kernel_and_run(async |current_task| {
+diff --git a/src/starnix/lib/starnix_uapi/src/file_mode.rs b/src/starnix/lib/starnix_uapi/src/file_mode.rs
+index b4d9ea3e88b..a57efc8ca76 100644
+--- a/src/starnix/lib/starnix_uapi/src/file_mode.rs
++++ b/src/starnix/lib/starnix_uapi/src/file_mode.rs
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+-use crate::errors::{Errno, errno, error};
++use crate::errors::{Errno, errno};
+ use crate::open_flags::OpenFlags;
+ use crate::uapi;
+ use bstr::BStr;
+@@ -47,10 +47,9 @@ impl FileMode {
+         FileMode(mask)
+     }
+ 
++    /// Parses a `mode=` mount option. Like Linux (`fsparam_u32oct`), the value is octal with or
++    /// without a leading `0`: systemd mounts `/run` with `mode=755`.
+     pub fn from_string(mask: &BStr) -> Result<FileMode, Errno> {
+-        if !mask.starts_with(b"0") {
+-            return error!(EINVAL);
+-        }
+         let mask = std::str::from_utf8(mask).map_err(|_| errno!(EINVAL))?;
+         let mask = u32::from_str_radix(mask, 8).map_err(|_| errno!(EINVAL))?;
+         Ok(Self::from_bits(mask))
+@@ -248,7 +247,9 @@ mod test {
+     #[::fuchsia::test]
+     fn test_file_mode_from_string() {
+         assert_eq!(FileMode::from_string(b"0123".into()), Ok(FileMode(0o123)));
+-        assert!(FileMode::from_string(b"123".into()).is_err());
++        assert_eq!(FileMode::from_string(b"123".into()), Ok(FileMode(0o123)));
++        assert_eq!(FileMode::from_string(b"1777".into()), Ok(FileMode(0o1777)));
++        assert!(FileMode::from_string(b"".into()).is_err());
+         assert!(FileMode::from_string(b"\x80".into()).is_err());
+         assert!(FileMode::from_string(b"0999".into()).is_err());
+     }
+-- 
+2.56.1.839.g22a8290db9-goog
+

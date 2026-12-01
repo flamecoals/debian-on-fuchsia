@@ -1,0 +1,98 @@
+// Builds a Debian Compute Engine image containing a Fuchsia source checkout,
+// following https://fuchsia.dev/fuchsia-src/get-started/get_fuchsia_source
+//
+// Authenticates with Application Default Credentials:
+//
+//   gcloud auth application-default login
+//   packer init . && packer build -var project_id=MY_PROJECT .
+//
+// The result is the starting point for ../build, which runs `fx build`.
+
+packer {
+  required_plugins {
+    googlecompute = {
+      version = ">= 1.1.0"
+      source  = "github.com/hashicorp/googlecompute"
+    }
+  }
+}
+
+variable "project_id" {
+  type = string
+}
+
+variable "zone" {
+  type    = string
+  default = "us-central1-a"
+}
+
+variable "machine_type" {
+  type    = string
+  default = "c3-standard-8"
+}
+
+variable "source_image_family" {
+  type    = string
+  default = "debian-13"
+}
+
+variable "disk_size_gb" {
+  type    = number
+  default = 200
+}
+
+variable "image_family" {
+  type    = string
+  default = "fuchsia-source"
+}
+
+variable "user" {
+  type    = string
+  default = "fuchsia"
+}
+
+// Integration commit to check out, for reproducible builds. Empty follows the
+// latest commit. Keep in sync with ../build: 48cc2dc8 pins fuchsia.git at
+// 2c3544d98fe (2026-11-25), which the patches in ../../patches apply to.
+variable "integration_revision" {
+  type    = string
+  default = "48cc2dc852c34f38258ef2a58d2e9420d6c53e26"
+}
+
+// Connect over an IAP TCP tunnel instead of the VM's external IP. Needed in
+// projects whose firewall only allows SSH from IAP (35.235.240.0/20).
+variable "use_iap" {
+  type    = bool
+  default = false
+}
+
+source "googlecompute" "debian" {
+  project_id              = var.project_id
+  zone                    = var.zone
+  machine_type            = var.machine_type
+  source_image_family     = var.source_image_family
+  source_image_project_id = ["debian-cloud"]
+  // C3 machines don't support pd-standard.
+  disk_type    = "pd-balanced"
+  disk_size    = var.disk_size_gb
+  ssh_username = "packer"
+  use_iap      = var.use_iap
+
+  // Billed at Spot prices. The plugin has no Spot provisioning model, so this
+  // is a legacy preemptible VM: same price, but capped at 24 hours.
+  preemptible         = true
+  on_host_maintenance = "TERMINATE"
+
+  image_name   = "${var.image_family}-${formatdate("YYYYMMDDhhmmss", timestamp())}"
+  image_family = var.image_family
+}
+
+build {
+  sources = ["source.googlecompute.debian"]
+
+  provisioner "shell" {
+    environment_vars = ["FUCHSIA_USER=${var.user}", "INTEGRATION_REVISION=${var.integration_revision}"]
+    execute_command  = "chmod +x {{ .Path }}; sudo {{ .Vars }} {{ .Path }}"
+    script           = "${path.root}/scripts/provision.sh"
+  }
+}

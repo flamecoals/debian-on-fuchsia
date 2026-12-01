@@ -1,0 +1,11 @@
+! Debian's /etc/X11/fluxbox/init, with the style overlay that scales the
+! fonts and bars for the 2x (192 dpi) display.
+session.menuFile:	~/.fluxbox/menu
+session.keyFile: ~/.fluxbox/keys
+session.styleFile: /usr/share/fluxbox/styles//Squared_for_Debian
+session.styleOverlay: ~/.fluxbox/overlay
+session.configVersion:	13
+session.screen0.toolbar.widthPercent: 100
+session.screen0.toolbar.height: 0
+session.screen0.strftimeFormat: %d %b, %a %02k:%M:%S
+session.screen0.toolbar.tools: prevworkspace, workspacename, nextworkspace, clock, prevwindow, nextwindow, iconbar, systemtray

@@ -1,0 +1,5 @@
+# Packer build output (`packer build ... | tee build.log`).
+*.log
+
+# Emulator bundle and QEMU zip downloaded by Packer (export_dir).
+output/

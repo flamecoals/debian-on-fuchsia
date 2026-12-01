@@ -1,0 +1,12 @@
+# System-wide PulseAudio: plays everyone's sound to Fuchsia (see
+# /etc/pulse/system.pa).
+[Unit]
+Description=PulseAudio sound server (to Fuchsia's audio output)
+
+[Service]
+ExecStart=/usr/bin/pulseaudio --system --daemonize=no --disallow-exit --disallow-module-loading --exit-idle-time=-1 --realtime=no --high-priority=no --log-target=journal
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

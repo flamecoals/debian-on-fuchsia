@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Subject: [PATCH 15/16] [starnix] Show SECCOMP_RET_TRAP handlers the syscall's
+ arguments
+
+For a SECCOMP_RET_TRAP, Linux skips the syscall and rolls the return
+register back to its value at syscall entry (syscall_rollback()), so the
+SIGSYS handler finds the syscall's arguments in the signal frame.
+Starnix returned an error encoding the syscall number instead. On
+x86_64 that happens to equal orig_rax, but on arm64 (and riscv64) the
+return register is also the first argument, x0 (a0), which the handler
+then saw as the syscall number.
+
+Sandboxes that emulate trapped syscalls read the arguments from the
+frame. Firefox's content processes trap file opens and forward them to
+a broker in the parent; on arm64 they forwarded garbage, couldn't open
+fonts ("[GFX1]: no fonts"), and never drew web pages.
+
+Test: a SECCOMP_RET_TRAP handler for getpriority(777, 0) sees x0 = 777
+      on arm64; Firefox ESR draws pages on arm64.
+---
+ src/starnix/kernel/core/task/seccomp.rs | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src/starnix/kernel/core/task/seccomp.rs b/src/starnix/kernel/core/task/seccomp.rs
+index 44653ad66a1..802a20822fe 100644
+--- a/src/starnix/kernel/core/task/seccomp.rs
++++ b/src/starnix/kernel/core/task/seccomp.rs
+@@ -690,7 +690,13 @@ impl SeccompState {
+                 );
+ 
+                 send_standard_signal(current_task, siginfo);
+-                Some(Err(errno_from_code!(-(syscall.decl.number as i16))))
++                // Like Linux (syscall_rollback()), skip the syscall and show the signal handler
++                // the registers as they were at syscall entry. On arm64 and riscv64 the return
++                // register is also the first argument (x0, a0), which sandboxes such as Firefox's
++                // read from the signal frame to forward the call to a broker; on x86_64 it holds
++                // the syscall number (orig_rax).
++                current_task.thread_state.registers.restore_original_return_register();
++                Some(Ok(current_task.thread_state.registers.return_register().into()))
+             }
+             SeccompAction::UserNotif => {
+                 if let Some(notifier) = result.filter.as_ref().and_then(|f| f.notifier.clone()) {
+-- 
+2.56.1.839.g22a8290db9-goog
+

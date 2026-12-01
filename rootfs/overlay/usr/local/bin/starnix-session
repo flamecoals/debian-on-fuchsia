@@ -1,0 +1,11 @@
+#!/bin/sh
+# Desktop session, run by starnix-desktop.service: waits for the X server,
+# loads the HiDPI X resources, starts an xterm and runs Fluxbox.
+for _ in $(seq 1 100); do
+  [ -S /tmp/.X11-unix/X0 ] && break
+  sleep 0.1
+done
+xrdb -merge /etc/X11/Xresources/starnix-hidpi
+xsetroot -solid '#2e3440' -cursor_name left_ptr
+xterm -geometry 80x24+100+100 -e /bin/bash -l &
+exec fluxbox

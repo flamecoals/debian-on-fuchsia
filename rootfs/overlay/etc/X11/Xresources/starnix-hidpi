@@ -1,0 +1,13 @@
+! The display is 2560x1440 by default: render everything at 2x (192 dpi).
+! Loaded with xrdb by /usr/local/bin/starnix-session.
+Xft.dpi: 192
+Xft.antialias: true
+Xft.hinting: true
+Xft.hintstyle: hintslight
+Xft.rgba: none
+Xcursor.theme: DMZ-White
+Xcursor.size: 48
+XTerm*faceName: DejaVu Sans Mono
+XTerm*faceSize: 10
+XTerm*scrollBar: false
+XTerm*saveLines: 5000

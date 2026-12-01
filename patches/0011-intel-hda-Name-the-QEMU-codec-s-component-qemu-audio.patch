@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Subject: [PATCH 11/16] [intel-hda] Name the QEMU codec's component
+ qemu-audio-codec
+
+The intel_hda assembly input bundle loads the QEMU codec driver as
+meta/qemu-audio-codec.cm, but its DML target generated meta/qemu.cm, so
+the driver index failed to resolve it (ManifestNotFound) and QEMU's
+hda-duplex codec had no driver. Set component_name, as the Realtek codec
+does.
+
+Test: QEMU with -device intel-hda -device hda-duplex: qemu_ihda_codec
+      binds and an audio output appears.
+---
+ src/media/audio/drivers/intel-hda/codecs/qemu/BUILD.gn | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/src/media/audio/drivers/intel-hda/codecs/qemu/BUILD.gn b/src/media/audio/drivers/intel-hda/codecs/qemu/BUILD.gn
+index 84fd487f1df..58a18150547 100644
+--- a/src/media/audio/drivers/intel-hda/codecs/qemu/BUILD.gn
++++ b/src/media/audio/drivers/intel-hda/codecs/qemu/BUILD.gn
+@@ -8,6 +8,7 @@ import("//build/drivers.gni")
+ fuchsia_driver_dml("qemu_dml") {
+   dml = "meta/qemu.dml"
+   driver_name = "qemu"
++  component_name = "qemu-audio-codec"
+ }
+ 
+ driver_bind_rules("ihda_codecs_qemu_bind") {
+-- 
+2.56.1.839.g22a8290db9-goog
+

@@ -1,0 +1,18 @@
+# Fluxbox and an xterm on the X server of starnix-xorg, as the user debian.
+[Unit]
+Description=Fluxbox desktop on the Starnix X server
+Requires=starnix-xorg.service
+After=starnix-xorg.service
+
+[Service]
+User=debian
+WorkingDirectory=~
+Environment=DISPLAY=:0 SHELL=/bin/bash HOME=/home/debian USER=debian
+# See /etc/profile.d/starnix-sdl-audio.sh.
+Environment=SDL_AUDIODRIVER=alsa
+ExecStart=/usr/local/bin/starnix-session
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical.target

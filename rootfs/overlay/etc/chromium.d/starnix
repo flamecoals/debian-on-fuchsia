@@ -1,0 +1,7 @@
+# Read by Debian's /usr/bin/chromium wrapper when Chromium is installed (it
+# isn't in the image: `apt install chromium`).
+#
+# Chromium's sandbox needs user namespaces or its setuid helper, and Starnix
+# has neither, so Chromium has to run with --no-sandbox (it also refuses to run
+# as root without it).
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox"

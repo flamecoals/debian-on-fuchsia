@@ -1,0 +1,121 @@
+// Runs the whole pipeline of ../source and ../build in a local Docker or
+// Podman container instead of on Google Cloud: Fuchsia checkout at the pinned
+// integration commit, patches, Debian root filesystem, `fx build`, and the
+// QEMU zip and emulator bundle, which are copied to `export_dir`.
+//
+// Useful to test the automation without a cloud project. Nothing is kept but
+// the exported files: the container is discarded at the end.
+//
+//   packer init . && packer build . 2>&1 | tee build.log
+//
+// Needs about 250 GB of free disk in the container storage and, without RBE,
+// a few hours of CPU on a machine with many cores.
+
+packer {
+  required_plugins {
+    docker = {
+      version = ">= 1.1.0"
+      source  = "github.com/hashicorp/docker"
+    }
+  }
+}
+
+// Same base OS as the source image built in ../source.
+variable "base_image" {
+  type    = string
+  default = "docker.io/library/debian:13"
+}
+
+variable "user" {
+  type    = string
+  default = "fuchsia"
+}
+
+// Keep in sync with ../source and ../build.
+variable "integration_revision" {
+  type    = string
+  default = "48cc2dc852c34f38258ef2a58d2e9420d6c53e26"
+}
+
+variable "fx_set_args" {
+  type    = string
+  default = "workbench_eng.x64 --release --with //src/starnix/containers/stardev --args stardev_path=\"//local/debian_upstream.tar\" --args workbench_session_autostart_stardev=true --args starnix_enable_console_tool=true --assembly-override //local:debian_gui"
+}
+
+variable "rootfs_suite" {
+  type    = string
+  default = "bookworm"
+}
+
+variable "export_dir" {
+  type    = string
+  default = "output"
+}
+
+source "docker" "fuchsia" {
+  image   = var.base_image
+  discard = true
+  // mmdebstrap's root mode mounts /proc, /sys and /dev in the chroot it
+  // builds.
+  privileged = true
+  // The default limit of 2048 processes per container (Podman, and Docker
+  // with --pids-limit) is too low for `fx build` on many cores: forks fail
+  // with EAGAIN.
+  run_command = ["-d", "-i", "-t", "--pids-limit=-1", "--entrypoint=/bin/sh", "--", "{{.Image}}"]
+}
+
+build {
+  sources = ["source.docker.fuchsia"]
+
+  // Step 1, as in ../source: Debian packages, the build user and a pinned
+  // Fuchsia checkout.
+  provisioner "shell" {
+    environment_vars = [
+      "FUCHSIA_USER=${var.user}",
+      "INTEGRATION_REVISION=${var.integration_revision}",
+    ]
+    execute_command = "chmod +x {{ .Path }}; env {{ .Vars }} {{ .Path }}"
+    script          = "${path.root}/../source/scripts/provision.sh"
+  }
+
+  // Step 2, as in ../build.
+  provisioner "shell" {
+    inline = ["mkdir -p /tmp/debian-on-fuchsia"]
+  }
+  provisioner "file" {
+    sources = [
+      "${path.root}/../../emulator",
+      "${path.root}/../../patches",
+      "${path.root}/../../rootfs",
+      "${path.root}/../../scripts",
+    ]
+    destination = "/tmp/debian-on-fuchsia/"
+  }
+  provisioner "shell" {
+    environment_vars = [
+      "FUCHSIA_USER=${var.user}",
+      "FX_SET_ARGS=${var.fx_set_args}",
+      "INTEGRATION_REVISION=${var.integration_revision}",
+      "ROOTFS_SUITE=${var.rootfs_suite}",
+      "REPO_DIR=/tmp/debian-on-fuchsia",
+      "EXPORT_PATH=/tmp/fuchsia-emulator.tar.zst",
+      "EXPORT_QEMU_ZIP_PATH=/tmp/fuchsia-qemu.zip",
+    ]
+    execute_command = "chmod +x {{ .Path }}; env {{ .Vars }} {{ .Path }}"
+    script          = "${path.root}/../build/scripts/build.sh"
+  }
+
+  provisioner "shell-local" {
+    inline = ["mkdir -p '${var.export_dir}'"]
+  }
+  provisioner "file" {
+    direction   = "download"
+    source      = "/tmp/fuchsia-qemu.zip"
+    destination = "${var.export_dir}/fuchsia-qemu.zip"
+  }
+  provisioner "file" {
+    direction   = "download"
+    source      = "/tmp/fuchsia-emulator.tar.zst"
+    destination = "${var.export_dir}/fuchsia-emulator.tar.zst"
+  }
+}
