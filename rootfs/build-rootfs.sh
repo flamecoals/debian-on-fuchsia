@@ -8,12 +8,13 @@
 #   sudo apt install mmdebstrap uidmap
 #   sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 $USER
 #
-#   rootfs/build-rootfs.sh [OUTPUT]   # default: debian_upstream.tar
+#   rootfs/build-rootfs.sh [OUTPUT]   # default: debian_$ARCH.tar, e.g. debian_x64.tar
 #
 # Environment:
-#   ARCH        Debian architecture: amd64 or arm64 (default: amd64). A foreign
-#               architecture needs qemu-user-static with binfmt_misc on the
-#               build host (sudo apt install qemu-user-static).
+#   ARCH        x64 or arm64 (default: x64; Debian calls x64 amd64, which is
+#               accepted too). A foreign architecture needs qemu-user-static
+#               with binfmt_misc on the build host
+#               (sudo apt install qemu-user-static).
 #   SUITE       Debian suite (default: bookworm)
 #   MIRROR      Debian mirror (default: http://deb.debian.org/debian)
 #   MMDEBSTRAP  mmdebstrap binary (default: mmdebstrap from PATH)
@@ -21,8 +22,12 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-out="$(realpath -m "${1:-debian_upstream.tar}")"
-arch="${ARCH:-amd64}"
+case "${ARCH:-x64}" in
+  x64|amd64) ARCH=x64; arch=amd64 ;;
+  arm64) arch=arm64 ;;
+  *) echo "ARCH must be x64 or arm64, not '$ARCH'" >&2; exit 1 ;;
+esac
+out="$(realpath -m "${1:-debian_$ARCH.tar}")"
 suite="${SUITE:-bookworm}"
 mirror="${MIRROR:-http://deb.debian.org/debian}"
 mmdebstrap="${MMDEBSTRAP:-mmdebstrap}"

@@ -7,7 +7,7 @@ checkout). BUILD_INFO.txt says what it was built from. Source:
 https://github.com/flamecoals/debian-on-fuchsia
 
 There are two zips with the same files, one per architecture:
-  fuchsia-qemu.zip        x64 (Intel/AMD): unpacks to fuchsia-qemu/
+  fuchsia-qemu-x64.zip    x64 (Intel/AMD): unpacks to fuchsia-qemu-x64/
   fuchsia-qemu-arm64.zip  arm64: unpacks to fuchsia-qemu-arm64/
 
 Files:
@@ -36,8 +36,8 @@ Requirements
 
 Run it
 ------
-  unzip fuchsia-qemu.zip          # or fuchsia-qemu-arm64.zip
-  cd fuchsia-qemu                 # or fuchsia-qemu-arm64
+  unzip fuchsia-qemu-x64.zip      # or fuchsia-qemu-arm64.zip
+  cd fuchsia-qemu-x64             # or fuchsia-qemu-arm64
   ./run-qemu.sh
 
 run-qemu.sh picks the QEMU binary for the zip's architecture and uses KVM (or

@@ -2,7 +2,7 @@
 // ../source (the same Fuchsia checkout the x64 build uses), following
 // https://fuchsia.dev/fuchsia-src/get-started/build_fuchsia
 //
-// Same pipeline as ../build (it runs ../build/scripts/build.sh), for the
+// Same pipeline as ../build-x64 (it runs ../scripts/build.sh), for the
 // workbench_eng.arm64 product: the Fuchsia build cross-compiles on the x64 VM,
 // and the arm64 Debian image is built with qemu-user. The output is a zip for
 // qemu-system-aarch64, output/fuchsia-qemu-arm64.zip, and the disk is saved in
@@ -58,16 +58,16 @@ variable "user" {
   default = "fuchsia"
 }
 
-// Arguments to `fx set`: as in ../build, for the arm64 board.
+// Arguments to `fx set`: as in ../build-x64, for the arm64 board.
 // scripts/build.sh's //local:debian_gui override also enables lavapipe, the
 // CPU Vulkan driver Scenic needs under QEMU (arm64 builds leave it out by
 // default).
 variable "fx_set_args" {
   type    = string
-  default = "workbench_eng.arm64 --release --with //src/starnix/containers/stardev --args stardev_path=\"//local/debian_upstream.tar\" --args workbench_session_autostart_stardev=true --args starnix_enable_console_tool=true --assembly-override //local:debian_gui"
+  default = "workbench_eng.arm64 --release --with //src/starnix/containers/stardev --args stardev_path=\"//local/debian_arm64.tar\" --args workbench_session_autostart_stardev=true --args starnix_enable_console_tool=true --assembly-override //local:debian_gui"
 }
 
-// Keep in sync with ../source and ../build.
+// Keep in sync with ../source and ../build-x64.
 variable "integration_revision" {
   type    = string
   default = "48cc2dc852c34f38258ef2a58d2e9420d6c53e26"
@@ -100,7 +100,7 @@ variable "max_run_hours" {
   default = 2
 }
 
-source "googlecompute" "fuchsia" {
+source "googlecompute" "fuchsia-arm64" {
   project_id              = var.project_id
   zone                    = var.zone
   machine_type            = var.machine_type
@@ -128,7 +128,7 @@ source "googlecompute" "fuchsia" {
 }
 
 build {
-  sources = ["source.googlecompute.fuchsia"]
+  sources = ["source.googlecompute.fuchsia-arm64"]
 
   // The patches, rootfs recipe and export scripts from this repo.
   provisioner "shell" {
@@ -157,7 +157,7 @@ build {
       "EXPORT_QEMU_ZIP_PATH=/tmp/fuchsia-qemu-arm64.zip",
     ]
     execute_command = "chmod +x {{ .Path }}; sudo {{ .Vars }} {{ .Path }}"
-    script          = "${path.root}/../build/scripts/build.sh"
+    script          = "${path.root}/../scripts/build.sh"
   }
 
   // Copy the QEMU zip to the machine running Packer, then drop it and the repo

@@ -36,7 +36,7 @@ variable "user" {
   default = "fuchsia"
 }
 
-// Keep in sync with ../source, ../build and ../build-arm64.
+// Keep in sync with ../source, ../build-x64 and ../build-arm64.
 variable "integration_revision" {
   type    = string
   default = "48cc2dc852c34f38258ef2a58d2e9420d6c53e26"
@@ -44,7 +44,7 @@ variable "integration_revision" {
 
 variable "fx_set_args" {
   type    = string
-  default = "workbench_eng.arm64 --release --with //src/starnix/containers/stardev --args stardev_path=\"//local/debian_upstream.tar\" --args workbench_session_autostart_stardev=true --args starnix_enable_console_tool=true --assembly-override //local:debian_gui"
+  default = "workbench_eng.arm64 --release --with //src/starnix/containers/stardev --args stardev_path=\"//local/debian_arm64.tar\" --args workbench_session_autostart_stardev=true --args starnix_enable_console_tool=true --assembly-override //local:debian_gui"
 }
 
 variable "rootfs_suite" {
@@ -57,7 +57,7 @@ variable "export_dir" {
   default = "output"
 }
 
-source "docker" "fuchsia" {
+source "docker" "fuchsia-arm64" {
   image   = var.base_image
   discard = true
   // mmdebstrap's root mode mounts /proc, /sys and /dev in the chroot it
@@ -70,7 +70,7 @@ source "docker" "fuchsia" {
 }
 
 build {
-  sources = ["source.docker.fuchsia"]
+  sources = ["source.docker.fuchsia-arm64"]
 
   // Step 1, as in ../source: Debian packages, the build user and a pinned
   // Fuchsia checkout.
@@ -108,7 +108,7 @@ build {
       "EXPORT_QEMU_ZIP_PATH=/tmp/fuchsia-qemu-arm64.zip",
     ]
     execute_command = "chmod +x {{ .Path }}; env {{ .Vars }} {{ .Path }}"
-    script          = "${path.root}/../build/scripts/build.sh"
+    script          = "${path.root}/../scripts/build.sh"
   }
 
   provisioner "shell-local" {

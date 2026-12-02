@@ -9,28 +9,38 @@
 # Expects this repo's patches/, rootfs/, scripts/ and emulator/ in $REPO_DIR.
 #
 # Environment:
-#   ARCH                  x64 (default) or arm64: the Debian image's
-#                         architecture. It must match the board in FX_SET_ARGS.
-#                         arm64 builds the Debian image with qemu-user.
+#   ARCH                  x64 or arm64: the Debian image's architecture. It
+#                         must match the board in FX_SET_ARGS, which reads the
+#                         image from //local/debian_$ARCH.tar. arm64 builds the
+#                         Debian image with qemu-user.
 #   FX_SET_ARGS           arguments to `fx set` (PRODUCT.BOARD and flags)
-#   EXPORT_PATH           emulator bundle to write; empty to skip it
-#   EXPORT_QEMU_ZIP_PATH  QEMU zip to write
+#   EXPORT_PATH           emulator bundle to write (default for x64:
+#                         /tmp/fuchsia-emulator-x64.tar.zst; arm64 has none);
+#                         empty to skip it
+#   EXPORT_QEMU_ZIP_PATH  QEMU zip to write (default:
+#                         /tmp/fuchsia-qemu-$ARCH.zip)
 set -eo pipefail
 
 FUCHSIA_USER="${FUCHSIA_USER:-fuchsia}"
 INTEGRATION_REVISION="${INTEGRATION_REVISION-}"
 FX_SET_ARGS="${FX_SET_ARGS:?}"
+ARCH="${ARCH:?ARCH must be x64 or arm64}"
 REPO_DIR="${REPO_DIR:-/tmp/debian-on-fuchsia}"
-EXPORT_PATH="${EXPORT_PATH-/tmp/fuchsia-emulator.tar.zst}"
-EXPORT_QEMU_ZIP_PATH="${EXPORT_QEMU_ZIP_PATH:-/tmp/fuchsia-qemu.zip}"
 ROOTFS_SUITE="${ROOTFS_SUITE:-bookworm}"
-ARCH="${ARCH:-x64}"
 
 case "$ARCH" in
   x64) debian_arch=amd64 ;;
   arm64) debian_arch=arm64 ;;
   *) echo "ARCH must be x64 or arm64, not '$ARCH'" >&2; exit 1 ;;
 esac
+# The emulator bundle (run-emulator.sh, AEMU) is x64 only.
+if [[ "$ARCH" == x64 ]]; then
+  EXPORT_PATH="${EXPORT_PATH-/tmp/fuchsia-emulator-x64.tar.zst}"
+else
+  EXPORT_PATH="${EXPORT_PATH-}"
+fi
+EXPORT_QEMU_ZIP_PATH="${EXPORT_QEMU_ZIP_PATH:-/tmp/fuchsia-qemu-$ARCH.zip}"
+debian_tar="debian_$ARCH.tar"
 
 # 1. Debian root filesystem for the Starnix container. mmdebstrap runs in root
 #    mode here, so it needs neither Docker nor user namespaces.
@@ -44,7 +54,7 @@ if [[ "$debian_arch" != "$(dpkg --print-architecture)" ]]; then
   # checks that with arch-test.
   apt-get install -y --no-install-recommends qemu-user-static binfmt-support arch-test
   binfmt=/proc/sys/fs/binfmt_misc
-  # In a container (packer/local*), binfmt_misc may not be mounted, and
+  # In a container (packer/local-*), binfmt_misc may not be mounted, and
   # systemd isn't there to register the interpreters. Rootless containers on
   # Linux 6.7 or newer get their own binfmt_misc instance.
   [[ -e "$binfmt/register" ]] || mount -t binfmt_misc binfmt_misc "$binfmt"
@@ -60,9 +70,9 @@ if [[ "$debian_arch" != "$(dpkg --print-architecture)" ]]; then
 fi
 rm -rf /var/lib/apt/lists/*
 chmod -R a+rX "$REPO_DIR"
-ARCH="$debian_arch" SUITE="$ROOTFS_SUITE" \
-  "$REPO_DIR/rootfs/build-rootfs.sh" /tmp/debian_upstream.tar
-chown "$FUCHSIA_USER:" /tmp/debian_upstream.tar
+ARCH="$ARCH" SUITE="$ROOTFS_SUITE" \
+  "$REPO_DIR/rootfs/build-rootfs.sh" "/tmp/$debian_tar"
+chown "$FUCHSIA_USER:" "/tmp/$debian_tar"
 for f in "$EXPORT_PATH" "$EXPORT_QEMU_ZIP_PATH"; do
   [[ -n "$f" ]] || continue
   touch "$f"
@@ -70,7 +80,7 @@ for f in "$EXPORT_PATH" "$EXPORT_QEMU_ZIP_PATH"; do
 done
 
 # 2-4. Sync, patch, build and export as the build user.
-runuser -l "$FUCHSIA_USER" -c "FX_SET_ARGS='$FX_SET_ARGS' INTEGRATION_REVISION='$INTEGRATION_REVISION' REPO_DIR='$REPO_DIR' EXPORT_PATH='$EXPORT_PATH' EXPORT_QEMU_ZIP_PATH='$EXPORT_QEMU_ZIP_PATH' bash -s" <<'EOF'
+runuser -l "$FUCHSIA_USER" -c "DEBIAN_TAR='$debian_tar' FX_SET_ARGS='$FX_SET_ARGS' INTEGRATION_REVISION='$INTEGRATION_REVISION' REPO_DIR='$REPO_DIR' EXPORT_PATH='$EXPORT_PATH' EXPORT_QEMU_ZIP_PATH='$EXPORT_QEMU_ZIP_PATH' bash -s" <<'EOF'
 set -eo pipefail
 
 cd ~/fuchsia
@@ -95,7 +105,7 @@ git log --oneline -n "$(ls "$REPO_DIR"/patches/*.patch | wc -l)"
 
 # The container image and an assembly override that puts it in the base image.
 mkdir -p local
-mv /tmp/debian_upstream.tar local/debian_upstream.tar
+mv "/tmp/$DEBIAN_TAR" "local/$DEBIAN_TAR"
 cat > local/BUILD.gn <<'GN'
 import("//build/assembly/developer_overrides.gni")
 

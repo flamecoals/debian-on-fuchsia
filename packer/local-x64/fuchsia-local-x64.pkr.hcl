@@ -1,4 +1,4 @@
-// Runs the whole pipeline of ../source and ../build in a local Docker or
+// Runs the whole pipeline of ../source and ../build-x64 in a local Docker or
 // Podman container instead of on Google Cloud: Fuchsia checkout at the pinned
 // integration commit, patches, Debian root filesystem, `fx build`, and the
 // QEMU zip and emulator bundle, which are copied to `export_dir`.
@@ -31,7 +31,7 @@ variable "user" {
   default = "fuchsia"
 }
 
-// Keep in sync with ../source and ../build.
+// Keep in sync with ../source and ../build-x64.
 variable "integration_revision" {
   type    = string
   default = "48cc2dc852c34f38258ef2a58d2e9420d6c53e26"
@@ -39,7 +39,7 @@ variable "integration_revision" {
 
 variable "fx_set_args" {
   type    = string
-  default = "workbench_eng.x64 --release --with //src/starnix/containers/stardev --args stardev_path=\"//local/debian_upstream.tar\" --args workbench_session_autostart_stardev=true --args starnix_enable_console_tool=true --assembly-override //local:debian_gui"
+  default = "workbench_eng.x64 --release --with //src/starnix/containers/stardev --args stardev_path=\"//local/debian_x64.tar\" --args workbench_session_autostart_stardev=true --args starnix_enable_console_tool=true --assembly-override //local:debian_gui"
 }
 
 variable "rootfs_suite" {
@@ -52,7 +52,7 @@ variable "export_dir" {
   default = "output"
 }
 
-source "docker" "fuchsia" {
+source "docker" "fuchsia-x64" {
   image   = var.base_image
   discard = true
   // mmdebstrap's root mode mounts /proc, /sys and /dev in the chroot it
@@ -65,7 +65,7 @@ source "docker" "fuchsia" {
 }
 
 build {
-  sources = ["source.docker.fuchsia"]
+  sources = ["source.docker.fuchsia-x64"]
 
   // Step 1, as in ../source: Debian packages, the build user and a pinned
   // Fuchsia checkout.
@@ -78,7 +78,7 @@ build {
     script          = "${path.root}/../source/scripts/provision.sh"
   }
 
-  // Step 2, as in ../build.
+  // Step 2, as in ../build-x64.
   provisioner "shell" {
     inline = ["mkdir -p /tmp/debian-on-fuchsia"]
   }
@@ -93,16 +93,17 @@ build {
   }
   provisioner "shell" {
     environment_vars = [
+      "ARCH=x64",
       "FUCHSIA_USER=${var.user}",
       "FX_SET_ARGS=${var.fx_set_args}",
       "INTEGRATION_REVISION=${var.integration_revision}",
       "ROOTFS_SUITE=${var.rootfs_suite}",
       "REPO_DIR=/tmp/debian-on-fuchsia",
-      "EXPORT_PATH=/tmp/fuchsia-emulator.tar.zst",
-      "EXPORT_QEMU_ZIP_PATH=/tmp/fuchsia-qemu.zip",
+      "EXPORT_PATH=/tmp/fuchsia-emulator-x64.tar.zst",
+      "EXPORT_QEMU_ZIP_PATH=/tmp/fuchsia-qemu-x64.zip",
     ]
     execute_command = "chmod +x {{ .Path }}; env {{ .Vars }} {{ .Path }}"
-    script          = "${path.root}/../build/scripts/build.sh"
+    script          = "${path.root}/../scripts/build.sh"
   }
 
   provisioner "shell-local" {
@@ -110,12 +111,12 @@ build {
   }
   provisioner "file" {
     direction   = "download"
-    source      = "/tmp/fuchsia-qemu.zip"
-    destination = "${var.export_dir}/fuchsia-qemu.zip"
+    source      = "/tmp/fuchsia-qemu-x64.zip"
+    destination = "${var.export_dir}/fuchsia-qemu-x64.zip"
   }
   provisioner "file" {
     direction   = "download"
-    source      = "/tmp/fuchsia-emulator.tar.zst"
-    destination = "${var.export_dir}/fuchsia-emulator.tar.zst"
+    source      = "/tmp/fuchsia-emulator-x64.tar.zst"
+    destination = "${var.export_dir}/fuchsia-emulator-x64.tar.zst"
   }
 }

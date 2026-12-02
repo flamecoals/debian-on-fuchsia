@@ -43,7 +43,7 @@ variable "disk_size_gb" {
 
 variable "image_family" {
   type    = string
-  default = "fuchsia-build"
+  default = "fuchsia-build-x64"
 }
 
 variable "user" {
@@ -53,11 +53,11 @@ variable "user" {
 
 // Arguments to `fx set`. workbench_eng enables Starnix (core doesn't). Adds
 // the `stardev` container built from rootfs/ (scripts/build.sh writes
-// //local/debian_upstream.tar and the //local:debian_gui assembly override
+// //local/debian_x64.tar and the //local:debian_gui assembly override
 // that puts it in the base image) and starts it with the workbench session.
 variable "fx_set_args" {
   type    = string
-  default = "workbench_eng.x64 --release --with //src/starnix/containers/stardev --args stardev_path=\"//local/debian_upstream.tar\" --args workbench_session_autostart_stardev=true --args starnix_enable_console_tool=true --assembly-override //local:debian_gui"
+  default = "workbench_eng.x64 --release --with //src/starnix/containers/stardev --args stardev_path=\"//local/debian_x64.tar\" --args workbench_session_autostart_stardev=true --args starnix_enable_console_tool=true --assembly-override //local:debian_gui"
 }
 
 // Integration commit to check out, for reproducible builds. Empty follows the
@@ -74,8 +74,8 @@ variable "rootfs_suite" {
   default = "bookworm"
 }
 
-// Local directory the emulator bundle (fuchsia-emulator.tar.zst) and the
-// plain QEMU zip (fuchsia-qemu.zip) are downloaded to.
+// Local directory the emulator bundle (fuchsia-emulator-x64.tar.zst) and the
+// plain QEMU zip (fuchsia-qemu-x64.zip) are downloaded to.
 variable "export_dir" {
   type    = string
   default = "output"
@@ -96,7 +96,7 @@ variable "max_run_hours" {
   default = 2
 }
 
-source "googlecompute" "fuchsia" {
+source "googlecompute" "fuchsia-x64" {
   project_id              = var.project_id
   zone                    = var.zone
   machine_type            = var.machine_type
@@ -124,7 +124,7 @@ source "googlecompute" "fuchsia" {
 }
 
 build {
-  sources = ["source.googlecompute.fuchsia"]
+  sources = ["source.googlecompute.fuchsia-x64"]
 
   // The patches, rootfs recipe and export scripts from this repo.
   provisioner "shell" {
@@ -142,16 +142,17 @@ build {
 
   provisioner "shell" {
     environment_vars = [
+      "ARCH=x64",
       "FUCHSIA_USER=${var.user}",
       "FX_SET_ARGS=${var.fx_set_args}",
       "INTEGRATION_REVISION=${var.integration_revision}",
       "ROOTFS_SUITE=${var.rootfs_suite}",
       "REPO_DIR=/tmp/debian-on-fuchsia",
-      "EXPORT_PATH=/tmp/fuchsia-emulator.tar.zst",
-      "EXPORT_QEMU_ZIP_PATH=/tmp/fuchsia-qemu.zip",
+      "EXPORT_PATH=/tmp/fuchsia-emulator-x64.tar.zst",
+      "EXPORT_QEMU_ZIP_PATH=/tmp/fuchsia-qemu-x64.zip",
     ]
     execute_command = "chmod +x {{ .Path }}; sudo {{ .Vars }} {{ .Path }}"
-    script          = "${path.root}/scripts/build.sh"
+    script          = "${path.root}/../scripts/build.sh"
   }
 
   // Copy the emulator bundle and the QEMU zip to the machine running Packer,
@@ -161,15 +162,15 @@ build {
   }
   provisioner "file" {
     direction   = "download"
-    source      = "/tmp/fuchsia-emulator.tar.zst"
-    destination = "${var.export_dir}/fuchsia-emulator.tar.zst"
+    source      = "/tmp/fuchsia-emulator-x64.tar.zst"
+    destination = "${var.export_dir}/fuchsia-emulator-x64.tar.zst"
   }
   provisioner "file" {
     direction   = "download"
-    source      = "/tmp/fuchsia-qemu.zip"
-    destination = "${var.export_dir}/fuchsia-qemu.zip"
+    source      = "/tmp/fuchsia-qemu-x64.zip"
+    destination = "${var.export_dir}/fuchsia-qemu-x64.zip"
   }
   provisioner "shell" {
-    inline = ["sudo rm -rf /tmp/fuchsia-emulator.tar.zst /tmp/fuchsia-qemu.zip /tmp/debian-on-fuchsia"]
+    inline = ["sudo rm -rf /tmp/fuchsia-emulator-x64.tar.zst /tmp/fuchsia-qemu-x64.zip /tmp/debian-on-fuchsia"]
   }
 }

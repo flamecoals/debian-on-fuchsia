@@ -14,9 +14,9 @@ with QEMU can boot: one for x64 and one for arm64.
 | `patches/` | Fuchsia changes, as `git format-patch` files against the pinned revision |
 | `rootfs/` | Builds the Debian root filesystem of the container (`build-rootfs.sh`), plus the files it adds on top of Debian (`overlay/`) and the script that configures it (`hooks/configure.sh`) |
 | `packer/source/` | `fuchsia-source` image: Debian plus a Fuchsia checkout (c3-standard-8, Spot) |
-| `packer/build/` | `fuchsia-build` image: the checkout with the patches applied and a finished build in `out/workbench_eng.x64-release` (c3-standard-88, Spot). Also downloads the QEMU zip, `output/fuchsia-qemu.zip`, and the emulator bundle, `output/fuchsia-emulator.tar.zst` |
-| `packer/local/` | The same pipeline in a local container, to test the automation (see [Run the Packer pipeline locally](#run-the-packer-pipeline-locally)) |
-| `packer/build-arm64/` | `fuchsia-build-arm64` image: like `packer/build/`, from the same source image, for `workbench_eng.arm64` (see [arm64](#arm64)). Downloads `output/fuchsia-qemu-arm64.zip` |
+| `packer/build-x64/` | `fuchsia-build-x64` image: the checkout with the patches applied and a finished build in `out/workbench_eng.x64-release` (c3-standard-88, Spot). Also downloads the QEMU zip, `output/fuchsia-qemu-x64.zip`, and the emulator bundle, `output/fuchsia-emulator-x64.tar.zst` |
+| `packer/local-x64/` | The same pipeline in a local container, to test the automation (see [Run the Packer pipeline locally](#run-the-packer-pipeline-locally)) |
+| `packer/build-arm64/` | `fuchsia-build-arm64` image: like `packer/build-x64/`, from the same source image, for `workbench_eng.arm64` (see [arm64](#arm64)). Downloads `output/fuchsia-qemu-arm64.zip` |
 | `packer/local-arm64/` | The arm64 pipeline in a local container |
 | `emulator/` | `run-qemu.sh` and `README-qemu.txt`, shipped in the QEMU zip; `run-emulator.sh`, shipped in the emulator bundle |
 | `scripts/` | `export-qemu-zip.sh` and `export-emulator.sh` (make the zip and the bundle from a build; `-d out/...` picks the build directory) and `opaque-png.py` |
@@ -46,14 +46,14 @@ Download them from that page, or with the
 [GitHub CLI](https://cli.github.com/):
 
 ```bash
-gh release download --repo flamecoals/debian-on-fuchsia --pattern fuchsia-qemu.zip
+gh release download --repo flamecoals/debian-on-fuchsia --pattern fuchsia-qemu-x64.zip
 gh release download --repo flamecoals/debian-on-fuchsia --pattern fuchsia-qemu-arm64.zip
-gh release download --repo flamecoals/debian-on-fuchsia --pattern fuchsia-emulator.tar.zst
+gh release download --repo flamecoals/debian-on-fuchsia --pattern fuchsia-emulator-x64.tar.zst
 ```
 
 ### 1. With QEMU and the prebuilt image
 
-`fuchsia-qemu.zip` has just the boot images: the boot shim, the Fuchsia ZBI and
+`fuchsia-qemu-x64.zip` has just the boot images: the boot shim, the Fuchsia ZBI and
 the Fxfs disk.
 
 1. Install QEMU 7.2 or newer (tested with 7.2.22, 10.0.13, 11.0.2 and 11.1.3)
@@ -66,8 +66,8 @@ the Fxfs disk.
 2. Unzip it:
 
    ```bash
-   unzip fuchsia-qemu.zip
-   cd fuchsia-qemu
+   unzip fuchsia-qemu-x64.zip
+   cd fuchsia-qemu-x64
    ```
 
 3. Start QEMU:
@@ -170,16 +170,16 @@ emulation.
 
 ### 2. With the prebuilt `ffx` emulator bundle
 
-`fuchsia-emulator.tar.zst` has the product bundle, `ffx` and the host tools it
+`fuchsia-emulator-x64.tar.zst` has the product bundle, `ffx` and the host tools it
 needs, AEMU, QEMU and its UEFI firmware (2.5 GB unpacked). `ffx` runs isolated,
-with its state in `fuchsia-emulator/.ffx`, so it doesn't touch an existing
+with its state in `fuchsia-emulator-x64/.ffx`, so it doesn't touch an existing
 Fuchsia setup.
 
 1. Unpack it and start the emulator:
 
    ```bash
-   tar --zstd -xf fuchsia-emulator.tar.zst
-   cd fuchsia-emulator
+   tar --zstd -xf fuchsia-emulator-x64.tar.zst
+   cd fuchsia-emulator-x64
    ./run-emulator.sh start
    ```
 
@@ -209,7 +209,7 @@ Fuchsia setup.
 
 You need a Fuchsia checkout at the pinned revision, the patches in
 [`patches/`](patches/), and the Debian image from [`rootfs/`](rootfs/). The
-outputs are the same `fuchsia-qemu.zip` and `fuchsia-emulator.tar.zst` as above
+outputs are the same `fuchsia-qemu-x64.zip` and `fuchsia-emulator-x64.tar.zst` as above
 (or `fuchsia-qemu-arm64.zip` for arm64).
 
 **With Packer**, which does everything (checkout, patches, Debian image, build,
@@ -219,9 +219,9 @@ both outputs):
   minutes on 64 cores):
 
   ```bash
-  cd packer/local
+  cd packer/local-x64
   packer init .
-  packer build . 2>&1 | tee build.log    # outputs in packer/local/output/
+  packer build . 2>&1 | tee build.log    # outputs in packer/local-x64/output/
   ```
 
 - On Google Cloud, in two steps (a source image, then the build on an 88-core
@@ -230,15 +230,15 @@ both outputs):
   ```bash
   cd packer/source && packer init . && \
     packer build -var project_id=<your-project> . 2>&1 | tee build.log
-  cd ../build && packer init . && \
-    packer build -var project_id=<your-project> . 2>&1 | tee build.log   # outputs in packer/build/output/
+  cd ../build-x64 && packer init . && \
+    packer build -var project_id=<your-project> . 2>&1 | tee build.log   # outputs in packer/build-x64/output/
   ```
 
   Prerequisites, costs, IAP and the development VM are in
   [Build it](#build-it).
 
-- For arm64, use `packer/local-arm64` instead of `packer/local` (1 hour 20
-  minutes on 64 cores), or `packer/build-arm64` instead of `packer/build`
+- For arm64, use `packer/local-arm64` instead of `packer/local-x64` (1 hour 20
+  minutes on 64 cores), or `packer/build-arm64` instead of `packer/build-x64`
   (after the same `packer/source` step). They build `workbench_eng.arm64` and
   output `fuchsia-qemu-arm64.zip`. See [arm64](#arm64).
 
@@ -267,7 +267,7 @@ both outputs):
    `sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 $USER`):
 
    ```bash
-   /path/to/debian-on-fuchsia/rootfs/build-rootfs.sh ~/fuchsia/local/debian_upstream.tar
+   /path/to/debian-on-fuchsia/rootfs/build-rootfs.sh ~/fuchsia/local/debian_x64.tar
    ```
 
 4. Put the container in the base image and build:
@@ -291,7 +291,7 @@ both outputs):
    EOF
    fx set workbench_eng.x64 --release \
      --with //src/starnix/containers/stardev \
-     --args 'stardev_path = "//local/debian_upstream.tar"' \
+     --args 'stardev_path = "//local/debian_x64.tar"' \
      --args 'workbench_session_autostart_stardev = true' \
      --args 'starnix_enable_console_tool = true' \
      --assembly-override //local:debian_gui
@@ -301,8 +301,8 @@ both outputs):
 5. Make the zip and the bundle, and run them as in ways 1 and 2:
 
    ```bash
-   /path/to/debian-on-fuchsia/scripts/export-qemu-zip.sh /tmp/fuchsia-qemu.zip
-   /path/to/debian-on-fuchsia/scripts/export-emulator.sh /tmp/fuchsia-emulator.tar.zst
+   /path/to/debian-on-fuchsia/scripts/export-qemu-zip.sh /tmp/fuchsia-qemu-x64.zip
+   /path/to/debian-on-fuchsia/scripts/export-emulator.sh /tmp/fuchsia-emulator-x64.tar.zst
    ```
 
 For arm64 by hand, build the Debian image with `ARCH=arm64` (needs
@@ -490,8 +490,8 @@ packer build -on-error=cleanup -var project_id=<your-project> \
   -var integration_revision=<commit> . 2>&1 | tee build.log
 ```
 
-Then update the default in all the `.pkr.hcl` files (`source`, `build`,
-`build-arm64`, `local` and `local-arm64`). Use the same value in all of them,
+Then update the default in all the `.pkr.hcl` files (`source`, `build-x64`,
+`build-arm64`, `local-x64` and `local-arm64`). Use the same value in all of them,
 or a build image re-syncs the source image to a different revision.
 
 Some things still aren't pinned: the `jiri` tool itself, Debian packages, and
@@ -526,9 +526,9 @@ of 2026-11-01. Spot prices change; re-check them before relying on these.
 | Item | Resources | Time | Cost |
 |---|---|---|---|
 | 1. Source image build | c3-standard-8 Spot (8 vCPU, 32 GiB) + 200 GiB pd-balanced | 17 min 23 s | **$0.050** ($0.042 VM + $0.008 disk) |
-| 2. Build image build | c3-standard-88 Spot (88 vCPU, 352 GiB) + 300 GiB pd-ssd | 38 min 12 s | **$1.050** ($1.005 VM + $0.044 disk) |
+| 2. x64 build image | c3-standard-88 Spot (88 vCPU, 352 GiB) + 300 GiB pd-ssd | 38 min 12 s | **$1.050** ($1.005 VM + $0.044 disk) |
 | Source image storage | 21.10 GiB stored | per month | **$1.06** |
-| Build image storage | 63.58 GiB stored | per month | **$3.18** |
+| x64 build image storage | 63.58 GiB stored | per month | **$3.18** |
 | 4. Development VM, running | c3-standard-22 Spot (22 vCPU, 88 GiB) + 300 GiB pd-balanced | per hour | **$0.436** ($0.395 VM + $0.041 disk) |
 | Development VM, stopped | 300 GiB pd-balanced | per month | **$30.00** |
 
@@ -558,24 +558,24 @@ packer init .
 packer build -on-error=cleanup -var project_id=<your-project> . 2>&1 | tee build.log
 ```
 
-### 2. Build the build image, the QEMU zip and the emulator bundle
+### 2. Build the x64 image, QEMU zip and emulator bundle
 
 Starts from the newest `fuchsia-source` image and runs
-[`scripts/build.sh`](packer/build/scripts/build.sh) on it:
+[`packer/scripts/build.sh`](packer/scripts/build.sh) on it:
 
 1. Builds the Debian root filesystem with `rootfs/build-rootfs.sh`.
 2. Runs a pinned `jiri update` and applies `patches/` on a `debian-gui` branch.
-3. Puts the Debian image at `//local/debian_upstream.tar`, with an assembly
+3. Puts the Debian image at `//local/debian_x64.tar`, with an assembly
    override (`//local:debian_gui`) that adds the container to the base image.
 4. Runs `fx set` and `fx build` (`out/workbench_eng.x64-release`).
 5. Packs the emulator bundle with `scripts/export-emulator.sh` and the QEMU
    zip with `scripts/export-qemu-zip.sh`.
 
-Packer then downloads them to `output/fuchsia-emulator.tar.zst` and
-`output/fuchsia-qemu.zip` and saves the disk in the `fuchsia-build` family.
+Packer then downloads them to `output/fuchsia-emulator-x64.tar.zst` and
+`output/fuchsia-qemu-x64.zip` and saves the disk in the `fuchsia-build-x64` family.
 
 ```bash
-cd packer/build
+cd packer/build-x64
 packer init .
 packer build -on-error=cleanup -var project_id=<your-project> . 2>&1 | tee build.log
 ```
@@ -605,7 +605,7 @@ less.
 ### 2b. Build the arm64 image and QEMU zip
 
 Starts from the same `fuchsia-source` image and runs the same
-[`scripts/build.sh`](packer/build/scripts/build.sh) with `ARCH=arm64` and
+[`packer/scripts/build.sh`](packer/scripts/build.sh) with `ARCH=arm64` and
 `workbench_eng.arm64`. Packer downloads `output/fuchsia-qemu-arm64.zip` (no
 emulator bundle) and saves the disk in the `fuchsia-build-arm64` family. It
 uses the same machine as step 2; its time and cost haven't been measured on
@@ -630,21 +630,21 @@ gcloud compute images delete \
 ```
 
 Each Packer run adds a new image without removing older ones. Delete old
-`fuchsia-build` images the same way once a newer one works. Each costs about
+`fuchsia-build-x64` images the same way once a newer one works. Each costs about
 $3.18 a month.
 
-### 4. Create a development VM
+### 4. Create an x64 development VM
 
-A 22-core Spot VM booted from the newest build image, to change Fuchsia or the
+A 22-core Spot VM booted from the newest x64 build image, to change Fuchsia or the
 Debian image and rebuild incrementally. Nested virtualization is on so the
 Fuchsia emulator can run on it. Costs $0.44 an hour while running ($0.40 VM +
 $0.04 disk).
 
 ```bash
-gcloud compute instances create fuchsia-dev \
+gcloud compute instances create fuchsia-dev-x64 \
   --zone=us-central1-a \
   --machine-type=c3-standard-22 \
-  --image-family=fuchsia-build \
+  --image-family=fuchsia-build-x64 \
   --image-project=<your-project> \
   --boot-disk-size=300GB \
   --boot-disk-type=pd-balanced \
@@ -660,14 +660,14 @@ start the VM again to get another 2 hours (see below). Pick a different limit
 when creating the VM, or change it while the VM is stopped:
 
 ```bash
-gcloud compute instances set-scheduling fuchsia-dev --zone=us-central1-a \
+gcloud compute instances set-scheduling fuchsia-dev-x64 --zone=us-central1-a \
   --max-run-duration=4h
 ```
 
 Log in and switch to the user that owns the checkout:
 
 ```bash
-gcloud compute ssh fuchsia-dev --zone=us-central1-a
+gcloud compute ssh fuchsia-dev-x64 --zone=us-central1-a
 sudo -iu fuchsia
 cd ~/fuchsia
 ```
@@ -675,7 +675,7 @@ cd ~/fuchsia
 The checkout is on the `debian-gui` branch with the patches applied, and
 `fx set` is already done. Make changes and rebuild with `fx build`. To rebuild
 the Debian image, copy `rootfs/` to the VM, run `sudo rootfs/build-rootfs.sh
-~/fuchsia/local/debian_upstream.tar` (as root it needs neither Docker nor
+~/fuchsia/local/debian_x64.tar` (as root it needs neither Docker nor
 user namespaces), and `fx build` again.
 
 Don't run `jiri update` here. It pulls the latest source instead of the
@@ -686,17 +686,17 @@ disk loads data from the image in the background.
 
 Google can stop a Spot VM at any time, and stops this one after 2 hours of
 running. The disk is kept; start it again with
-`gcloud compute instances start fuchsia-dev --zone=us-central1-a`.
+`gcloud compute instances start fuchsia-dev-x64 --zone=us-central1-a`.
 
 To try a change in the emulator on your own computer, make a new zip (or
 bundle) on the VM and copy it over:
 
 ```bash
 # On the VM, as the fuchsia user, with this repo's scripts/ and emulator/ copied over:
-scripts/export-qemu-zip.sh /tmp/fuchsia-qemu.zip
-scripts/export-emulator.sh /tmp/fuchsia-emulator.tar.zst
+scripts/export-qemu-zip.sh /tmp/fuchsia-qemu-x64.zip
+scripts/export-emulator.sh /tmp/fuchsia-emulator-x64.tar.zst
 # On your computer:
-gcloud compute scp fuchsia-dev:/tmp/fuchsia-qemu.zip . --zone=us-central1-a
+gcloud compute scp fuchsia-dev-x64:/tmp/fuchsia-qemu-x64.zip . --zone=us-central1-a
 ```
 
 ### 5. Delete the development VM
@@ -705,7 +705,7 @@ Deleting the VM also deletes its disk. Anything not pushed somewhere else (a
 git branch, Gerrit, or copied off with `gcloud compute scp`) is lost.
 
 ```bash
-gcloud compute instances delete fuchsia-dev --zone=us-central1-a
+gcloud compute instances delete fuchsia-dev-x64 --zone=us-central1-a
 ```
 
 To keep your work between sessions instead, stop the VM rather than deleting
@@ -713,7 +713,7 @@ it. A stopped VM isn't billed for CPU, but its 300 GB disk costs $30 a
 month.
 
 ```bash
-gcloud compute instances stop fuchsia-dev --zone=us-central1-a
+gcloud compute instances stop fuchsia-dev-x64 --zone=us-central1-a
 ```
 
 ## Without Google Cloud
@@ -725,7 +725,7 @@ arm64, see the end of this section):
 # Debian image. As a regular user, mmdebstrap's unshare mode needs:
 #   sudo apt install mmdebstrap uidmap
 #   sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 $USER
-rootfs/build-rootfs.sh ~/fuchsia/local/debian_upstream.tar
+rootfs/build-rootfs.sh ~/fuchsia/local/debian_x64.tar
 
 cd ~/fuchsia
 git checkout -b debian-gui
@@ -746,7 +746,7 @@ assembly_developer_overrides("debian_gui") {
 EOF
 fx set workbench_eng.x64 --release \
   --with //src/starnix/containers/stardev \
-  --args 'stardev_path = "//local/debian_upstream.tar"' \
+  --args 'stardev_path = "//local/debian_x64.tar"' \
   --args 'workbench_session_autostart_stardev = true' \
   --args 'starnix_enable_console_tool = true' \
   --assembly-override //local:debian_gui
@@ -789,17 +789,17 @@ none --headless ...`), `ffx log` works as on x64.
 
 ## Run the Packer pipeline locally
 
-`packer/local/` runs the same two provisioning scripts as the Google Cloud
+`packer/local-x64/` runs the same two provisioning scripts as the Google Cloud
 templates (`packer/source/scripts/provision.sh`, then
-`packer/build/scripts/build.sh`) in a local Docker or Podman container, and
-copies `fuchsia-qemu.zip` and `fuchsia-emulator.tar.zst` to
-`packer/local/output/`. Use it to test changes to the automation without a
+`packer/scripts/build.sh`) in a local Docker or Podman container, and
+copies `fuchsia-qemu-x64.zip` and `fuchsia-emulator-x64.tar.zst` to
+`packer/local-x64/output/`. Use it to test changes to the automation without a
 cloud project. It needs Docker, or Podman with `podman-docker`, about 250 GB
 of free disk, and a lot of CPU: the build runs without remote execution. On
 a 64-core machine the whole run took 1 hour 12 minutes.
 
 ```bash
-cd packer/local
+cd packer/local-x64
 packer init .
 packer build . 2>&1 | tee build.log
 ```

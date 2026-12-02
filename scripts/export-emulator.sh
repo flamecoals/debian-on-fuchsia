@@ -37,7 +37,7 @@ pb_name="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[0]["n
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
-root="$stage/fuchsia-emulator"
+root="$stage/fuchsia-emulator-x64"
 mkdir -p "$root/host-tools"
 
 echo "Product bundle: $pb_name ($build_dir/$pb_rel)"
@@ -76,5 +76,5 @@ chmod +x "$root/run-emulator.sh" "$root/opaque-png.py"
 } > "$root/BUILD_INFO.txt"
 
 echo "Compressing to $out..."
-tar -C "$stage" -cf - fuchsia-emulator | zstd -T0 -10 -q -f -o "$out"
+tar -C "$stage" -cf - fuchsia-emulator-x64 | zstd -T0 -10 -q -f -o "$out"
 echo "Wrote $out ($(du -h "$out" | cut -f1))"

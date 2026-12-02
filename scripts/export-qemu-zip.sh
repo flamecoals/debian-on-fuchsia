@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Packages the minimum needed to boot a built Fuchsia product with a plain
 # QEMU, without ffx or a Fuchsia checkout, as a zip (the top directory is
-# fuchsia-qemu-arm64/ instead of fuchsia-qemu/ for an arm64 product):
+# fuchsia-qemu-arm64/ instead of fuchsia-qemu-x64/ for an arm64 product):
 #
-#   fuchsia-qemu/linux-x86-boot-shim.bin   kernel QEMU loads (-kernel); for an
-#                                          arm64 product, linux-arm64-boot-shim.bin
-#   fuchsia-qemu/fuchsia.zbi               Zircon boot image (-initrd)
-#   fuchsia-qemu/fxfs.qcow2                system disk (Fxfs), 10 GiB virtual
-#   fuchsia-qemu/run-qemu.sh               the QEMU command line
-#   fuchsia-qemu/README.txt                requirements and how to run it
-#   fuchsia-qemu/BUILD_INFO.txt            what it was built from
+#   fuchsia-qemu-x64/linux-x86-boot-shim.bin    kernel QEMU loads (-kernel); for an
+#                                               arm64 product, linux-arm64-boot-shim.bin
+#   fuchsia-qemu-x64/fuchsia.zbi                Zircon boot image (-initrd)
+#   fuchsia-qemu-x64/fxfs.qcow2                 system disk (Fxfs), 10 GiB virtual
+#   fuchsia-qemu-x64/run-qemu.sh                the QEMU command line
+#   fuchsia-qemu-x64/README.txt                 requirements and how to run it
+#   fuchsia-qemu-x64/BUILD_INFO.txt             what it was built from
 #
 #   scripts/export-qemu-zip.sh [-C FUCHSIA_DIR] [-d BUILD_DIR] OUTPUT.zip
 #
@@ -57,10 +57,10 @@ print(images["kernel"], images["zbi"], images["blk"], dev["quantity"] * 1024 ** 
 PY
 )
 
-# The zip's top directory: fuchsia-qemu for x64, fuchsia-qemu-arm64 for arm64.
+# The zip's top directory: fuchsia-qemu-x64 for x64, fuchsia-qemu-arm64 for arm64.
 case "$(basename "$shim")" in
   *arm64*) top=fuchsia-qemu-arm64; shim_name=linux-arm64-boot-shim.bin ;;
-  *) top=fuchsia-qemu; shim_name=linux-x86-boot-shim.bin ;;
+  *) top=fuchsia-qemu-x64; shim_name=linux-x86-boot-shim.bin ;;
 esac
 
 stage="$(mktemp -d)"

@@ -6,7 +6,7 @@
 //   gcloud auth application-default login
 //   packer init . && packer build -var project_id=MY_PROJECT .
 //
-// The result is the starting point for ../build, which runs `fx build`.
+// The result is the starting point for ../build-x64, which runs `fx build`.
 
 packer {
   required_plugins {
@@ -52,7 +52,7 @@ variable "user" {
 }
 
 // Integration commit to check out, for reproducible builds. Empty follows the
-// latest commit. Keep in sync with ../build: 48cc2dc8 pins fuchsia.git at
+// latest commit. Keep in sync with ../build-x64: 48cc2dc8 pins fuchsia.git at
 // 2c3544d98fe (2026-11-25), which the patches in ../../patches apply to.
 variable "integration_revision" {
   type    = string

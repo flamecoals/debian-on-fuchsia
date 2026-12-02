@@ -26,7 +26,7 @@ How it works, the Fuchsia patches, the build automation and known issues are in
 
 ## How to run
 
-1. Download `fuchsia-qemu.zip` for x64 or `fuchsia-qemu-arm64.zip` for arm64
+1. Download `fuchsia-qemu-x64.zip` for x64 or `fuchsia-qemu-arm64.zip` for arm64
    from the
    [latest release](https://github.com/flamecoals/debian-on-fuchsia/releases/latest).
 
@@ -40,7 +40,7 @@ How it works, the Fuchsia patches, the build automation and known issues are in
 3. Unzip it and start it:
 
    ```bash
-   unzip fuchsia-qemu.zip && ./fuchsia-qemu/run-qemu.sh
+   unzip fuchsia-qemu-x64.zip && ./fuchsia-qemu-x64/run-qemu.sh
    ```
 
    For arm64, use `fuchsia-qemu-arm64.zip` and `./fuchsia-qemu-arm64/run-qemu.sh`.
