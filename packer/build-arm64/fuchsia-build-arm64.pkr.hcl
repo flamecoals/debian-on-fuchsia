@@ -117,6 +117,8 @@ source "googlecompute" "fuchsia-arm64" {
   // The build is I/O heavy; C3 doesn't support pd-standard anyway.
   disk_type    = "pd-ssd"
   disk_size    = var.disk_size_gb
+  // Creating a 200+ GB image takes longer than the 5 minute default.
+  state_timeout = "30m"
   ssh_username = "packer"
   use_iap      = var.use_iap
 

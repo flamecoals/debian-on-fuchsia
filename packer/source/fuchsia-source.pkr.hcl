@@ -91,6 +91,8 @@ source "googlecompute" "debian" {
   // C3 machines don't support pd-standard.
   disk_type    = "pd-balanced"
   disk_size    = var.disk_size_gb
+  // Creating a 200+ GB image takes longer than the 5 minute default.
+  state_timeout = "30m"
   ssh_username = "packer"
   use_iap      = var.use_iap
 
