@@ -117,7 +117,33 @@ GN
 
 # Word-split on purpose: FX_SET_ARGS holds PRODUCT.BOARD plus flags.
 fx set $FX_SET_ARGS
+
+# Sample the VM's memory use every 5 seconds during `fx build` and report the
+# peak, to size machines with less memory. "Used" is MemTotal - MemAvailable,
+# so it leaves out page cache the kernel can drop. The peak grows with the
+# number of parallel jobs, which defaults to about the number of vCPUs.
+mem_peak_file="$(mktemp)"
+echo 0 > "$mem_peak_file"
+(
+  peak=0
+  while sleep 5; do
+    used=$(awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2} END {print t-a}' /proc/meminfo)
+    if (( used > peak )); then
+      peak=$used
+      echo "$peak" > "$mem_peak_file"
+    fi
+  done
+) > /dev/null 2>&1 &
+mem_sampler=$!
+trap 'kill "$mem_sampler" 2> /dev/null || true' EXIT
+build_start=$SECONDS
+
 fx build
+
+kill "$mem_sampler" 2> /dev/null || true
+awk -v peak="$(cat "$mem_peak_file")" -v cpus="$(nproc)" -v secs="$((SECONDS - build_start))" \
+  '/^MemTotal:/ {printf "fx build: %d min %d s on %d vCPUs; peak memory used %.1f GiB of %.1f GiB\n", secs/60, secs%60, cpus, peak/1048576, $2/1048576}' \
+  /proc/meminfo
 
 if [[ -n "$EXPORT_PATH" ]]; then
   "$REPO_DIR/scripts/export-emulator.sh" "$EXPORT_PATH"

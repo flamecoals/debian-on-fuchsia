@@ -88,6 +88,14 @@ variable "use_iap" {
   default = false
 }
 
+// Hours after which the VM deletes itself, with its disk, in case Packer
+// can't clean up (say the machine running it sleeps or loses its connection
+// mid-build). See ../scripts/vm-ttl.sh. 0 turns it off.
+variable "max_run_hours" {
+  type    = number
+  default = 2
+}
+
 source "googlecompute" "fuchsia" {
   project_id              = var.project_id
   zone                    = var.zone
@@ -101,9 +109,15 @@ source "googlecompute" "fuchsia" {
   use_iap      = var.use_iap
 
   // Billed at Spot prices. The plugin has no Spot provisioning model, so this
-  // is a legacy preemptible VM: same price, but capped at 24 hours.
+  // is a legacy preemptible VM: same price, but capped at 24 hours. Google's
+  // max_run_duration needs Spot, so the max_run_hours limit is enforced by a
+  // startup script instead.
   preemptible         = true
   on_host_maintenance = "TERMINATE"
+  startup_script_file = "${path.root}/../scripts/vm-ttl.sh"
+  metadata = {
+    vm-ttl-minutes = floor(var.max_run_hours * 60)
+  }
 
   image_name   = "${var.image_family}-${formatdate("YYYYMMDDhhmmss", timestamp())}"
   image_family = var.image_family

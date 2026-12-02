@@ -589,6 +589,19 @@ zip and the bundle go.
 as anything fails, so a failed build stops costing money right away. No image is
 saved; `build.log` is the only record of what went wrong.
 
+If Packer itself can't clean up, for example because your computer went to
+sleep mid-build, the VM deletes itself and its disk after 2 hours of running
+([`packer/scripts/vm-ttl.sh`](packer/scripts/vm-ttl.sh)). This applies to
+the source, build and arm64 build VMs. A build that needs longer fails at that
+point; raise the limit with `-var max_run_hours=3`, or turn it off with
+`-var max_run_hours=0`.
+
+`build.log` also records how long `fx build` took and the VM's peak memory use
+during it, for example `fx build: 41 min 7 s on 88 vCPUs; peak memory used
+63.2 GiB of 345.6 GiB`. Memory use grows with the number of parallel jobs,
+which `fx build` sets from the vCPU count, so a machine with fewer cores needs
+less.
+
 ### 2b. Build the arm64 image and QEMU zip
 
 Starts from the same `fuchsia-source` image and runs the same
@@ -636,8 +649,19 @@ gcloud compute instances create fuchsia-dev \
   --boot-disk-size=300GB \
   --boot-disk-type=pd-balanced \
   --provisioning-model=SPOT \
+  --max-run-duration=2h \
   --instance-termination-action=STOP \
   --enable-nested-virtualization
+```
+
+`--max-run-duration=2h` makes Google stop the VM after 2 hours of running, so
+a forgotten VM can't run up a bill. Stopping keeps the disk and your work;
+start the VM again to get another 2 hours (see below). Pick a different limit
+when creating the VM, or change it while the VM is stopped:
+
+```bash
+gcloud compute instances set-scheduling fuchsia-dev --zone=us-central1-a \
+  --max-run-duration=4h
 ```
 
 Log in and switch to the user that owns the checkout:
@@ -660,7 +684,8 @@ pinned revision and rebuilds most of the tree.
 The first build after creating the VM is slower than later ones, because the
 disk loads data from the image in the background.
 
-Google can stop a Spot VM at any time. The disk is kept; start it again with
+Google can stop a Spot VM at any time, and stops this one after 2 hours of
+running. The disk is kept; start it again with
 `gcloud compute instances start fuchsia-dev --zone=us-central1-a`.
 
 To try a change in the emulator on your own computer, make a new zip (or
