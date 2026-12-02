@@ -74,6 +74,14 @@ variable "max_run_hours" {
   default = 2
 }
 
+// Hours after which the image may be deleted. Images get an expires-at label
+// (UTC, YYYYMMDD-hhmm); ../scripts/delete-expired-images.sh, run on a
+// schedule, deletes them once it has passed. 0 leaves the label off.
+variable "image_ttl_hours" {
+  type    = number
+  default = 72
+}
+
 source "googlecompute" "debian" {
   project_id              = var.project_id
   zone                    = var.zone
@@ -99,6 +107,9 @@ source "googlecompute" "debian" {
 
   image_name   = "${var.image_family}-${formatdate("YYYYMMDDhhmmss", timestamp())}"
   image_family = var.image_family
+  image_labels = var.image_ttl_hours > 0 ? {
+    expires-at = lower(formatdate("YYYYMMDD-hhmm", timeadd(timestamp(), "${var.image_ttl_hours}h")))
+  } : {}
 }
 
 build {

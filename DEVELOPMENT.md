@@ -527,8 +527,8 @@ of 2026-11-01. Spot prices change; re-check them before relying on these.
 |---|---|---|---|
 | 1. Source image build | c3-standard-8 Spot (8 vCPU, 32 GiB) + 200 GiB pd-balanced | 17 min 23 s | **$0.050** ($0.042 VM + $0.008 disk) |
 | 2. x64 build image | c3-standard-88 Spot (88 vCPU, 352 GiB) + 300 GiB pd-ssd | 38 min 12 s | **$1.050** ($1.005 VM + $0.044 disk) |
-| Source image storage | 21.10 GiB stored | per month | **$1.06** |
-| x64 build image storage | 63.58 GiB stored | per month | **$3.18** |
+| Source image storage | 21.10 GiB stored | per month, or about $0.10 for its 3 days | **$1.06** |
+| x64 build image storage | 63.58 GiB stored | per month, or about $0.31 for its 3 days | **$3.18** |
 | 4. Development VM, running | c3-standard-22 Spot (22 vCPU, 88 GiB) + 300 GiB pd-balanced | per hour | **$0.436** ($0.395 VM + $0.041 disk) |
 | Development VM, stopped | 300 GiB pd-balanced | per month | **$30.00** |
 
@@ -617,21 +617,36 @@ packer init .
 packer build -on-error=cleanup -var project_id=<your-project> . 2>&1 | tee build.log
 ```
 
-### 3. Delete the source image
+### 3. Delete old images
 
-Once the build images exist, the source image is no longer needed. Deleting it
-saves $1.06 a month. Steps 2 and 2b need it, so to rebuild a build image later,
-run step 1 again first.
+Every image the Packer templates make expires 3 days after it's built: it gets
+an `expires-at` label (UTC, `YYYYMMDD-hhmm`), and
+[`packer/scripts/delete-expired-images.sh`](packer/scripts/delete-expired-images.sh)
+deletes images whose label has passed. Compute Engine has no time limit for
+images of its own, so run the script on a schedule, for example hourly from
+cron on a machine where `gcloud` is logged in:
 
 ```bash
-gcloud compute images list --filter="family=fuchsia-source"
+# crontab -e
+17 * * * * /path/to/debian-on-fuchsia/packer/scripts/delete-expired-images.sh <your-project> >> ~/.local/state/delete-expired-images.log 2>&1
+```
+
+`-n` lists what it would delete without deleting anything. Images without the
+label are left alone. Change the limit with `-var image_ttl_hours=168`, or
+build an image that never expires with `-var image_ttl_hours=0`.
+
+Steps 2 and 2b need the source image, so once it has expired, run step 1 again
+before rebuilding (17 minutes, $0.05). A development VM keeps working after
+its image is deleted: its disk is a copy.
+
+To delete an image sooner, for example the source image once the build images
+exist (it costs $1.06 a month):
+
+```bash
+gcloud compute images list --no-standard-images --format="table(name,family,labels)"
 gcloud compute images delete \
   "$(gcloud compute images describe-from-family fuchsia-source --format='value(name)')"
 ```
-
-Each Packer run adds a new image without removing older ones. Delete old
-`fuchsia-build-x64` images the same way once a newer one works. Each costs about
-$3.18 a month.
 
 ### 4. Create an x64 development VM
 
