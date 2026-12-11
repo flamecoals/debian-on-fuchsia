@@ -46,7 +46,6 @@ echo 'source ~/fuchsia/scripts/fx-env.sh' >> ~/.bash_profile
 export PATH=~/fuchsia/.jiri_root/bin:$PATH
 
 cd ~/fuchsia
-jiri import -name=integration flower https://fuchsia.googlesource.com/integration
 
 jiri_update_retry() {
   local attempt
@@ -63,12 +62,11 @@ jiri_update_retry() {
 # Pin to INTEGRATION_REVISION when set, so the checkout can be reproduced;
 # otherwise follow the latest integration commit.
 if [[ -n "$INTEGRATION_REVISION" ]]; then
-  git clone --quiet https://fuchsia.googlesource.com/integration integration
-  git -C integration checkout --quiet --detach "$INTEGRATION_REVISION"
-  jiri_update_retry -local-manifest-project=integration
+  jiri import -name=integration -revision="$INTEGRATION_REVISION" flower https://fuchsia.googlesource.com/integration
 else
-  jiri_update_retry
+  jiri import -name=integration flower https://fuchsia.googlesource.com/integration
 fi
+jiri_update_retry
 source ~/fuchsia/scripts/fx-env.sh
 jiri help > /dev/null
 fx help > /dev/null
