@@ -216,7 +216,8 @@ outputs are the same `fuchsia-qemu-x64.zip` and `fuchsia-emulator-x64.tar.zst` a
 **With Packer**, which does everything (checkout, patches, Debian image, build,
 both outputs):
 
-- In a local Docker or Podman container (about 250 GB of disk; 1 hour 12
+- In a local Docker or Podman container (about 250 GB of disk; about 1 hour 11
+  minutes on a Ryzen 9 9950X with 32 threads and 64 GB RAM, or 1 hour 12
   minutes on 64 cores):
 
   ```bash
@@ -238,8 +239,9 @@ both outputs):
   Prerequisites, IAP and the development VM are in
   [Build it on Google Cloud](#build-it-on-google-cloud).
 
-- For arm64, use `packer/local-arm64` instead of `packer/local-x64` (1 hour 20
-  minutes on 64 cores), or `packer/build-arm64` instead of `packer/build-x64`
+- For arm64, use `packer/local-arm64` instead of `packer/local-x64` (about 1
+  hour 11 minutes on a Ryzen 9 9950X with 32 threads and 64 GB RAM, or 1 hour
+  20 minutes on 64 cores), or `packer/build-arm64` instead of `packer/build-x64`
   (after the same `packer/source` step). They build `workbench_eng.arm64` and
   output `fuchsia-qemu-arm64.zip`. See [arm64](#arm64).
 
@@ -600,8 +602,10 @@ copies `fuchsia-qemu-x64.zip` and `fuchsia-emulator-x64.tar.zst` to
 checks out Fuchsia at the pin, applies `patches/`, builds the Debian image and
 does a clean build, then discards the container. That makes it slow, but
 proves the repo alone produces the files. It needs Docker, or Podman with `podman-docker`, about 250 GB
-of free disk, and a lot of CPU: the build runs without remote execution. On
-a 64-core machine the whole run took 1 hour 12 minutes.
+of free disk, and a lot of CPU: the build runs without remote execution. On an
+AMD Ryzen 9 9950X (32 threads, 64 GB RAM, rootless Podman) the whole run took
+1 hour 11 minutes (`fx build` 32 minutes 54 seconds, peak 37.0 GiB RAM); on a
+64-core machine it took 1 hour 12 minutes.
 
 ```bash
 cd packer/local-x64
@@ -615,8 +619,10 @@ The container is privileged, because mmdebstrap mounts `/proc`, `/sys` and
 #### The arm64 pipeline
 
 `packer/local-arm64/` does the same for arm64 and copies
-`fuchsia-qemu-arm64.zip` to `packer/local-arm64/output/`. On the same 64-core
-machine, in rootless Podman on Linux 7.1, the whole run took 1 hour 20 minutes:
+`fuchsia-qemu-arm64.zip` to `packer/local-arm64/output/`. On the Ryzen 9 9950X
+(32 threads, 64 GB RAM, rootless Podman) the whole run took 1 hour 11 minutes
+(`fx build` 31 minutes 29 seconds, peak 39.0 GiB RAM); on the 64-core machine,
+in rootless Podman on Linux 7.1, it took 1 hour 20 minutes:
 
 ```bash
 cd packer/local-arm64
@@ -888,12 +894,13 @@ git format-patch -o /path/to/debian-on-fuchsia/patches "$(git merge-base HEAD or
   has no GPU.
 - `strace` can attach to a running process, but programs started under it can
   hang (Firefox did); use logs (`MOZ_LOG`, `ffx log`) instead.
-- arm64 has been run in software emulation on x64 hosts and with
-  Hypervisor.framework on an Apple Silicon Mac (v0.0.5 by the maintainer;
-  v0.0.6 boot-looped there, see patch `0014`). KVM on arm64 Linux hosts is
-  untested. There is no arm64 emulator bundle. Software emulation doesn't
-  catch faults that only hardware raises, such as alignment faults on Device
-  memory.
+- arm64 has been run in software emulation on x64 hosts (most recently under
+  QEMU 10.0.13 on Debian 13 for v0.1.1, alongside x64 KVM/TCG and `--headless`
+  emulator tests) and with Hypervisor.framework on an Apple Silicon Mac (v0.0.5
+  by the maintainer; v0.0.6 boot-looped there, see patch `0014`; v0.1.1 was not
+  tested on Apple Silicon). KVM on arm64 Linux hosts is untested. There is no
+  arm64 emulator bundle. Software emulation doesn't catch faults that only
+  hardware raises, such as alignment faults on Device memory.
 - On macOS, QEMU prints `audio: Can not open 'adc'` when Core Audio's input
   can't be opened (no microphone permission). Playback still works.
 - Chocolate Doom (`apt install chocolate-doom freedoom`) can abort right after
