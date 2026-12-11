@@ -6,7 +6,8 @@ How debian-on-fuchsia works and how to change and build it. For running it, see
 ## What's in this repo
 
 This repo has the Fuchsia changes that make it work, the recipe for the Debian
-image, Packer templates that build everything on Google Cloud, and zips anyone
+image, Packer templates that build everything in a local container (as
+releases are) or on Google Cloud, and zips anyone
 with QEMU can boot: one for x64 and one for arm64.
 
 | Folder | What |
@@ -15,7 +16,7 @@ with QEMU can boot: one for x64 and one for arm64.
 | `rootfs/` | Builds the Debian root filesystem of the container (`build-rootfs.sh`), plus the files it adds on top of Debian (`overlay/`) and the script that configures it (`hooks/configure.sh`) |
 | `packer/source/` | `fuchsia-source` image: Debian plus a Fuchsia checkout (c3-standard-8, Spot) |
 | `packer/build-x64/` | `fuchsia-build-x64` image: the checkout with the patches applied and a finished build in `out/workbench_eng.x64-release` (c3-standard-88, Spot). Also downloads the QEMU zip, `output/fuchsia-qemu-x64.zip`, and the emulator bundle, `output/fuchsia-emulator-x64.tar.zst` |
-| `packer/local-x64/` | The same pipeline in a local container, to test the automation (see [Run the Packer pipeline locally](#run-the-packer-pipeline-locally)) |
+| `packer/local-x64/` | The same pipeline in a local container; releases are built with it (see [Build with Packer locally](#build-with-packer-locally)) |
 | `packer/build-arm64/` | `fuchsia-build-arm64` image: like `packer/build-x64/`, from the same source image, for `workbench_eng.arm64` (see [arm64](#arm64)). Downloads `output/fuchsia-qemu-arm64.zip` |
 | `packer/local-arm64/` | The arm64 pipeline in a local container |
 | `emulator/` | `run-qemu.sh` and `README-qemu.txt`, shipped in the QEMU zip; `run-emulator.sh`, shipped in the emulator bundle |
@@ -225,7 +226,7 @@ both outputs):
   ```
 
 - On Google Cloud, in two steps (a source image, then the build on an 88-core
-  Spot VM; about $1.10 per x64 build):
+  Spot VM):
 
   ```bash
   cd packer/source && packer init . && \
@@ -234,8 +235,8 @@ both outputs):
     packer build -var project_id=<your-project> . 2>&1 | tee build.log   # outputs in packer/build-x64/output/
   ```
 
-  Prerequisites, costs, IAP and the development VM are in
-  [Build it](#build-it).
+  Prerequisites, IAP and the development VM are in
+  [Build it on Google Cloud](#build-it-on-google-cloud).
 
 - For arm64, use `packer/local-arm64` instead of `packer/local-x64` (1 hour 20
   minutes on 64 cores), or `packer/build-arm64` instead of `packer/build-x64`
@@ -307,7 +308,7 @@ both outputs):
 
 For arm64 by hand, build the Debian image with `ARCH=arm64` (needs
 `qemu-user-static`) and use `workbench_eng.arm64`; the commands are in
-[Without Google Cloud](#without-google-cloud).
+[Develop locally](#develop-locally).
 
 ## How it works
 
@@ -466,6 +467,18 @@ x64 only.
 
 ## Build it
 
+There are two ways to build, for two purposes:
+
+- **Changes** are made and tested in a Fuchsia checkout you keep, with
+  incremental builds (see [Develop locally](#develop-locally)).
+- **Releases** are built with the local Packer templates, from scratch, from
+  the commit being released (see
+  [Build with Packer locally](#build-with-packer-locally) and
+  [RELEASE.md](RELEASE.md)).
+
+Both run on your own Linux x64 machine. The same Packer pipeline can also run
+on Google Cloud (see [Build it on Google Cloud](#build-it-on-google-cloud)).
+
 ### Pinned source revision
 
 The templates check out Fuchsia at a fixed
@@ -486,8 +499,8 @@ empty string to follow the latest, and refresh the patches (see
 [Updating the patches](#updating-the-patches)):
 
 ```bash
-packer build -on-error=cleanup -var project_id=<your-project> \
-  -var integration_revision=<commit> . 2>&1 | tee build.log
+cd packer/local-x64
+packer build -var integration_revision=<commit> . 2>&1 | tee build.log
 ```
 
 Then update the default in all the `.pkr.hcl` files (`source`, `build-x64`,
@@ -497,241 +510,15 @@ or a build image re-syncs the source image to a different revision.
 Some things still aren't pinned: the `jiri` tool itself, Debian packages, and
 the bootstrap script, which comes from fuchsia.git `HEAD`.
 
-### Prerequisites
+### Develop locally
 
-- [`gcloud`](https://cloud.google.com/sdk/docs/install) and
-  [`packer`](https://developer.hashicorp.com/packer/install) installed.
-- The Compute Engine API enabled on the project.
-- Enough CPU quota for the 88-core build VM: `C3_CPUS` in `us-central1` and
-  `CPUS_ALL_REGIONS` both at least 88.
-- Application Default Credentials, which Packer uses:
-
-  ```bash
-  gcloud auth login
-  gcloud auth application-default login
-  gcloud config set project <your-project>
-  ```
-
-The commands below use `<your-project>` as the project and `us-central1-a`; change
-them if needed. If the project's firewall only lets SSH in through
-[IAP](https://cloud.google.com/iap/docs/using-tcp-forwarding) (a rule allowing
-`35.235.240.0/20` on port 22), add `-var use_iap=true` to each `packer build`
-command.
-
-### Costs
-
-Measured run times, priced with the Cloud Billing catalog for `us-central1` as
-of 2026-11-01. Spot prices change; re-check them before relying on these.
-
-| Item | Resources | Time | Cost |
-|---|---|---|---|
-| 1. Source image build | c3-standard-8 Spot (8 vCPU, 32 GiB) + 200 GiB pd-balanced | 17 min 23 s | **$0.050** ($0.042 VM + $0.008 disk) |
-| 2. x64 build image | c3-standard-88 Spot (88 vCPU, 352 GiB) + 300 GiB pd-ssd | 38 min 12 s | **$1.050** ($1.005 VM + $0.044 disk) |
-| Source image storage | 21.10 GiB stored | per month, or about $0.10 for its 3 days | **$1.06** |
-| x64 build image storage | 63.58 GiB stored | per month, or about $0.31 for its 3 days | **$3.18** |
-| 4. Development VM, running | c3-standard-22 Spot (22 vCPU, 88 GiB) + 300 GiB pd-balanced | per hour | **$0.436** ($0.395 VM + $0.041 disk) |
-| Development VM, stopped | 300 GiB pd-balanced | per month | **$30.00** |
-
-Unit prices used:
-
-- C3 Spot: $0.012340 per vCPU-hour, $0.001401 per GiB-hour of memory.
-- Disks, prorated per second over a 730-hour month: pd-balanced $0.10 and
-  pd-ssd $0.17 per GiB-month.
-- Image storage: $0.05 per GiB-month of compressed size.
-
-The build times are Packer's totals, which include creating the image after the
-VM shuts down; they were measured before the patches, the Debian image and the
-emulator bundle were added to step 2, which now takes longer. The VM isn't
-billed while stopped, so the actual VM cost is slightly lower. Downloading
-Fuchsia's source into the VM is free (inbound traffic isn't billed), but the
-QEMU zip and the emulator bundle that step 2 downloads to your machine are about
-1.5 GB of egress.
-
-### 1. Build the source image
-
-Creates a temporary VM, checks out Fuchsia with `jiri`, and saves the disk as an
-image in the `fuchsia-source` family. Took 17 min 23 s and cost $0.05.
-
-```bash
-cd packer/source
-packer init .
-packer build -on-error=cleanup -var project_id=<your-project> . 2>&1 | tee build.log
-```
-
-### 2. Build the x64 image, QEMU zip and emulator bundle
-
-Starts from the newest `fuchsia-source` image and runs
-[`packer/scripts/build.sh`](packer/scripts/build.sh) on it:
-
-1. Builds the Debian root filesystem with `rootfs/build-rootfs.sh`.
-2. Runs a pinned `jiri update` and applies `patches/` on a `debian-gui` branch.
-3. Puts the Debian image at `//local/debian_x64.tar`, with an assembly
-   override (`//local:debian_gui`) that adds the container to the base image.
-4. Runs `fx set` and `fx build` (`out/workbench_eng.x64-release`).
-5. Packs the emulator bundle with `scripts/export-emulator.sh` and the QEMU
-   zip with `scripts/export-qemu-zip.sh`.
-
-Packer then downloads them to `output/fuchsia-emulator-x64.tar.zst` and
-`output/fuchsia-qemu-x64.zip` and saves the disk in the `fuchsia-build-x64` family.
-
-```bash
-cd packer/build-x64
-packer init .
-packer build -on-error=cleanup -var project_id=<your-project> . 2>&1 | tee build.log
-```
-
-Packer never runs the emulator; boot the zip or the bundle on your own machine
-as in [More ways to run](#more-ways-to-run). To build a different
-product, pass `-var 'fx_set_args=...'`; `-var export_dir=...` changes where the
-zip and the bundle go.
-
-`-on-error=cleanup` (also Packer's default) deletes the VM and its disk as soon
-as anything fails, so a failed build stops costing money right away. No image is
-saved; `build.log` is the only record of what went wrong.
-
-If Packer itself can't clean up, for example because your computer went to
-sleep mid-build, the VM deletes itself and its disk after 2 hours of running
-([`packer/scripts/vm-ttl.sh`](packer/scripts/vm-ttl.sh)). This applies to
-the source, build and arm64 build VMs. A build that needs longer fails at that
-point; raise the limit with `-var max_run_hours=3`, or turn it off with
-`-var max_run_hours=0`.
-
-`build.log` also records how long `fx build` took and the VM's peak memory use
-during it, for example `fx build: 41 min 7 s on 88 vCPUs; peak memory used
-63.2 GiB of 345.6 GiB`. Memory use grows with the number of parallel jobs,
-which `fx build` sets from the vCPU count, so a machine with fewer cores needs
-less.
-
-### 2b. Build the arm64 image and QEMU zip
-
-Starts from the same `fuchsia-source` image and runs the same
-[`packer/scripts/build.sh`](packer/scripts/build.sh) with `ARCH=arm64` and
-`workbench_eng.arm64`. Packer downloads `output/fuchsia-qemu-arm64.zip` (no
-emulator bundle) and saves the disk in the `fuchsia-build-arm64` family. It
-uses the same machine as step 2; its time and cost haven't been measured on
-Google Cloud (see [the local run](#run-the-packer-pipeline-locally)).
-
-```bash
-cd packer/build-arm64
-packer init .
-packer build -on-error=cleanup -var project_id=<your-project> . 2>&1 | tee build.log
-```
-
-### 3. Delete old images
-
-Every image the Packer templates make expires 3 days after it's built: it gets
-an `expires-at` label (UTC, `YYYYMMDD-hhmm`), and
-[`packer/scripts/delete-expired-images.sh`](packer/scripts/delete-expired-images.sh)
-deletes images whose label has passed. Compute Engine has no time limit for
-images of its own, so run the script on a schedule, for example hourly from
-cron on a machine where `gcloud` is logged in:
-
-```bash
-# crontab -e
-17 * * * * /path/to/debian-on-fuchsia/packer/scripts/delete-expired-images.sh <your-project> >> ~/.local/state/delete-expired-images.log 2>&1
-```
-
-`-n` lists what it would delete without deleting anything. Images without the
-label are left alone. Change the limit with `-var image_ttl_hours=168`, or
-build an image that never expires with `-var image_ttl_hours=0`.
-
-Steps 2 and 2b need the source image, so once it has expired, run step 1 again
-before rebuilding (17 minutes, $0.05). A development VM keeps working after
-its image is deleted: its disk is a copy.
-
-To delete an image sooner, for example the source image once the build images
-exist (it costs $1.06 a month):
-
-```bash
-gcloud compute images list --no-standard-images --format="table(name,family,labels)"
-gcloud compute images delete \
-  "$(gcloud compute images describe-from-family fuchsia-source --format='value(name)')"
-```
-
-### 4. Create an x64 development VM
-
-A 22-core Spot VM booted from the newest x64 build image, to change Fuchsia or the
-Debian image and rebuild incrementally. Nested virtualization is on so the
-Fuchsia emulator can run on it. Costs $0.44 an hour while running ($0.40 VM +
-$0.04 disk).
-
-```bash
-gcloud compute instances create fuchsia-dev-x64 \
-  --zone=us-central1-a \
-  --machine-type=c3-standard-22 \
-  --image-family=fuchsia-build-x64 \
-  --image-project=<your-project> \
-  --boot-disk-size=300GB \
-  --boot-disk-type=pd-balanced \
-  --provisioning-model=SPOT \
-  --max-run-duration=2h \
-  --instance-termination-action=STOP \
-  --enable-nested-virtualization
-```
-
-`--max-run-duration=2h` makes Google stop the VM after 2 hours of running, so
-a forgotten VM can't run up a bill. Stopping keeps the disk and your work;
-start the VM again to get another 2 hours (see below). Pick a different limit
-when creating the VM, or change it while the VM is stopped:
-
-```bash
-gcloud compute instances set-scheduling fuchsia-dev-x64 --zone=us-central1-a \
-  --max-run-duration=4h
-```
-
-Log in and switch to the user that owns the checkout:
-
-```bash
-gcloud compute ssh fuchsia-dev-x64 --zone=us-central1-a
-sudo -iu fuchsia
-cd ~/fuchsia
-```
-
-The checkout is on the `debian-gui` branch with the patches applied, and
-`fx set` is already done. Make changes and rebuild with `fx build`. To rebuild
-the Debian image, copy `rootfs/` to the VM, run `sudo rootfs/build-rootfs.sh
-~/fuchsia/local/debian_x64.tar` (as root it needs neither Docker nor
-user namespaces), and `fx build` again.
-
-Don't run `jiri update` here. It pulls the latest source instead of the
-pinned revision and rebuilds most of the tree.
-
-The first build after creating the VM is slower than later ones, because the
-disk loads data from the image in the background.
-
-Google can stop a Spot VM at any time, and stops this one after 2 hours of
-running. The disk is kept; start it again with
-`gcloud compute instances start fuchsia-dev-x64 --zone=us-central1-a`.
-
-To try a change in the emulator on your own computer, make a new zip (or
-bundle) on the VM and copy it over:
-
-```bash
-# On the VM, as the fuchsia user, with this repo's scripts/ and emulator/ copied over:
-scripts/export-qemu-zip.sh /tmp/fuchsia-qemu-x64.zip
-scripts/export-emulator.sh /tmp/fuchsia-emulator-x64.tar.zst
-# On your computer:
-gcloud compute scp fuchsia-dev-x64:/tmp/fuchsia-qemu-x64.zip . --zone=us-central1-a
-```
-
-### 5. Delete the development VM
-
-Deleting the VM also deletes its disk. Anything not pushed somewhere else (a
-git branch, Gerrit, or copied off with `gcloud compute scp`) is lost.
-
-```bash
-gcloud compute instances delete fuchsia-dev-x64 --zone=us-central1-a
-```
-
-To keep your work between sessions instead, stop the VM rather than deleting
-it. A stopped VM isn't billed for CPU, but its 300 GB disk costs $30 a
-month.
-
-```bash
-gcloud compute instances stop fuchsia-dev-x64 --zone=us-central1-a
-```
-
-## Without Google Cloud
+Make and test changes in a Fuchsia checkout that you keep between builds: new
+patches, fixes, a new Debian image, or a new pinned revision. The first build
+is a full one; after that `fx build` only rebuilds what changed, usually in
+minutes. Make a zip with `scripts/export-qemu-zip.sh` and run it as in
+[way 1](#1-with-qemu-and-the-prebuilt-image), or start the emulator as below,
+and repeat. When it works, export the branch back to `patches/` (see
+[Updating the patches](#updating-the-patches)) and commit.
 
 On any Linux x64 machine with a Fuchsia checkout at the pinned revision (for
 arm64, see the end of this section):
@@ -802,14 +589,17 @@ out/workbench_eng.x64-release` switches back. In the emulator under `ffx`
 (`fx --dir out/workbench_eng.arm64-release ffx emu start --engine qemu --accel
 none --headless ...`), `ffx log` works as on x64.
 
-## Run the Packer pipeline locally
+### Build with Packer locally
 
+Releases are built this way (see [RELEASE.md](RELEASE.md)).
 `packer/local-x64/` runs the same two provisioning scripts as the Google Cloud
 templates (`packer/source/scripts/provision.sh`, then
 `packer/scripts/build.sh`) in a local Docker or Podman container, and
 copies `fuchsia-qemu-x64.zip` and `fuchsia-emulator-x64.tar.zst` to
-`packer/local-x64/output/`. Use it to test changes to the automation without a
-cloud project. It needs Docker, or Podman with `podman-docker`, about 250 GB
+`packer/local-x64/output/`. Each run starts from an empty container: it
+checks out Fuchsia at the pin, applies `patches/`, builds the Debian image and
+does a clean build, then discards the container. That makes it slow, but
+proves the repo alone produces the files. It needs Docker, or Podman with `podman-docker`, about 250 GB
 of free disk, and a lot of CPU: the build runs without remote execution. On
 a 64-core machine the whole run took 1 hour 12 minutes.
 
@@ -822,7 +612,7 @@ packer build . 2>&1 | tee build.log
 The container is privileged, because mmdebstrap mounts `/proc`, `/sys` and
 `/dev` in the Debian chroot it builds, and is discarded at the end.
 
-### The arm64 pipeline
+#### The arm64 pipeline
 
 `packer/local-arm64/` does the same for arm64 and copies
 `fuchsia-qemu-arm64.zip` to `packer/local-arm64/output/`. On the same 64-core
@@ -838,6 +628,215 @@ packer build . 2>&1 | tee build.log
 privileged Docker container shares the host's `binfmt_misc`. A rootless Podman
 container on Linux 6.7 or newer gets its own instance, so the host isn't
 touched; with older kernels, register `qemu-user-static` on the host first.
+
+## Build it on Google Cloud
+
+Optional: the same pipeline as [Build with Packer locally](#build-with-packer-locally),
+on Spot VMs in your own Google Cloud project, plus a development VM. Releases
+aren't built this way.
+
+### Prerequisites
+
+- [`gcloud`](https://cloud.google.com/sdk/docs/install) and
+  [`packer`](https://developer.hashicorp.com/packer/install) installed.
+- The Compute Engine API enabled on the project.
+- Enough CPU quota for the 88-core build VM: `C3_CPUS` in `us-central1` and
+  `CPUS_ALL_REGIONS` both at least 88.
+- Application Default Credentials, which Packer uses:
+
+  ```bash
+  gcloud auth login
+  gcloud auth application-default login
+  gcloud config set project <your-project>
+  ```
+
+The commands below use `<your-project>` as the project and `us-central1-a`; change
+them if needed. If the project's firewall only lets SSH in through
+[IAP](https://cloud.google.com/iap/docs/using-tcp-forwarding) (a rule allowing
+`35.235.240.0/20` on port 22), add `-var use_iap=true` to each `packer build`
+command.
+
+### 1. Build the source image
+
+Creates a temporary VM, checks out Fuchsia with `jiri`, and saves the disk as an
+image in the `fuchsia-source` family. Took about 17 minutes.
+
+```bash
+cd packer/source
+packer init .
+packer build -on-error=cleanup -var project_id=<your-project> . 2>&1 | tee build.log
+```
+
+### 2. Build the x64 image, QEMU zip and emulator bundle
+
+Starts from the newest `fuchsia-source` image and runs
+[`packer/scripts/build.sh`](packer/scripts/build.sh) on it:
+
+1. Builds the Debian root filesystem with `rootfs/build-rootfs.sh`.
+2. Runs a pinned `jiri update` and applies `patches/` on a `debian-gui` branch.
+3. Puts the Debian image at `//local/debian_x64.tar`, with an assembly
+   override (`//local:debian_gui`) that adds the container to the base image.
+4. Runs `fx set` and `fx build` (`out/workbench_eng.x64-release`).
+5. Packs the emulator bundle with `scripts/export-emulator.sh` and the QEMU
+   zip with `scripts/export-qemu-zip.sh`.
+
+Packer then downloads them to `output/fuchsia-emulator-x64.tar.zst` and
+`output/fuchsia-qemu-x64.zip` and saves the disk in the `fuchsia-build-x64` family.
+
+```bash
+cd packer/build-x64
+packer init .
+packer build -on-error=cleanup -var project_id=<your-project> . 2>&1 | tee build.log
+```
+
+Packer never runs the emulator; boot the zip or the bundle on your own machine
+as in [More ways to run](#more-ways-to-run). To build a different
+product, pass `-var 'fx_set_args=...'`; `-var export_dir=...` changes where the
+zip and the bundle go.
+
+`-on-error=cleanup` (also Packer's default) deletes the VM and its disk as soon
+as anything fails, so a failed build doesn't leave anything running. No image is
+saved; `build.log` is the only record of what went wrong.
+
+If Packer itself can't clean up, for example because your computer went to
+sleep mid-build, the VM deletes itself and its disk after 2 hours of running
+([`packer/scripts/vm-ttl.sh`](packer/scripts/vm-ttl.sh)). This applies to
+the source, build and arm64 build VMs. A build that needs longer fails at that
+point; raise the limit with `-var max_run_hours=3`, or turn it off with
+`-var max_run_hours=0`.
+
+`build.log` also records how long `fx build` took and the VM's peak memory use
+during it, for example `fx build: 41 min 7 s on 88 vCPUs; peak memory used
+63.2 GiB of 345.6 GiB`. Memory use grows with the number of parallel jobs,
+which `fx build` sets from the vCPU count, so a machine with fewer cores needs
+less.
+
+### 2b. Build the arm64 image and QEMU zip
+
+Starts from the same `fuchsia-source` image and runs the same
+[`packer/scripts/build.sh`](packer/scripts/build.sh) with `ARCH=arm64` and
+`workbench_eng.arm64`. Packer downloads `output/fuchsia-qemu-arm64.zip` (no
+emulator bundle) and saves the disk in the `fuchsia-build-arm64` family. It
+uses the same machine as step 2; its time hasn't been measured on
+Google Cloud (see [the local run](#build-with-packer-locally)).
+
+```bash
+cd packer/build-arm64
+packer init .
+packer build -on-error=cleanup -var project_id=<your-project> . 2>&1 | tee build.log
+```
+
+### 3. Delete old images
+
+Every image the Packer templates make expires 3 days after it's built: it gets
+an `expires-at` label (UTC, `YYYYMMDD-hhmm`), and
+[`packer/scripts/delete-expired-images.sh`](packer/scripts/delete-expired-images.sh)
+deletes images whose label has passed. Compute Engine has no time limit for
+images of its own, so run the script on a schedule, for example hourly from
+cron on a machine where `gcloud` is logged in:
+
+```bash
+# crontab -e
+17 * * * * /path/to/debian-on-fuchsia/packer/scripts/delete-expired-images.sh <your-project> >> ~/.local/state/delete-expired-images.log 2>&1
+```
+
+`-n` lists what it would delete without deleting anything. Images without the
+label are left alone. Change the limit with `-var image_ttl_hours=168`, or
+build an image that never expires with `-var image_ttl_hours=0`.
+
+Steps 2 and 2b need the source image, so once it has expired, run step 1 again
+before rebuilding (about 17 minutes). A development VM keeps working after
+its image is deleted: its disk is a copy.
+
+To delete an image sooner, for example the source image once the build images
+exist:
+
+```bash
+gcloud compute images list --no-standard-images --format="table(name,family,labels)"
+gcloud compute images delete \
+  "$(gcloud compute images describe-from-family fuchsia-source --format='value(name)')"
+```
+
+### 4. Create an x64 development VM
+
+A 22-core Spot VM booted from the newest x64 build image, to change Fuchsia or the
+Debian image and rebuild incrementally. Nested virtualization is on so the
+Fuchsia emulator can run on it.
+
+```bash
+gcloud compute instances create fuchsia-dev-x64 \
+  --zone=us-central1-a \
+  --machine-type=c3-standard-22 \
+  --image-family=fuchsia-build-x64 \
+  --image-project=<your-project> \
+  --boot-disk-size=300GB \
+  --boot-disk-type=pd-balanced \
+  --provisioning-model=SPOT \
+  --max-run-duration=2h \
+  --instance-termination-action=STOP \
+  --enable-nested-virtualization
+```
+
+`--max-run-duration=2h` makes Google stop the VM after 2 hours of running, so
+a forgotten VM can't run up a bill. Stopping keeps the disk and your work;
+start the VM again to get another 2 hours (see below). Pick a different limit
+when creating the VM, or change it while the VM is stopped:
+
+```bash
+gcloud compute instances set-scheduling fuchsia-dev-x64 --zone=us-central1-a \
+  --max-run-duration=4h
+```
+
+Log in and switch to the user that owns the checkout:
+
+```bash
+gcloud compute ssh fuchsia-dev-x64 --zone=us-central1-a
+sudo -iu fuchsia
+cd ~/fuchsia
+```
+
+The checkout is on the `debian-gui` branch with the patches applied, and
+`fx set` is already done. Make changes and rebuild with `fx build`. To rebuild
+the Debian image, copy `rootfs/` to the VM, run `sudo rootfs/build-rootfs.sh
+~/fuchsia/local/debian_x64.tar` (as root it needs neither Docker nor
+user namespaces), and `fx build` again.
+
+Don't run `jiri update` here. It pulls the latest source instead of the
+pinned revision and rebuilds most of the tree.
+
+The first build after creating the VM is slower than later ones, because the
+disk loads data from the image in the background.
+
+Google can stop a Spot VM at any time, and stops this one after 2 hours of
+running. The disk is kept; start it again with
+`gcloud compute instances start fuchsia-dev-x64 --zone=us-central1-a`.
+
+To try a change in the emulator on your own computer, make a new zip (or
+bundle) on the VM and copy it over:
+
+```bash
+# On the VM, as the fuchsia user, with this repo's scripts/ and emulator/ copied over:
+scripts/export-qemu-zip.sh /tmp/fuchsia-qemu-x64.zip
+scripts/export-emulator.sh /tmp/fuchsia-emulator-x64.tar.zst
+# On your computer:
+gcloud compute scp fuchsia-dev-x64:/tmp/fuchsia-qemu-x64.zip . --zone=us-central1-a
+```
+
+### 5. Delete the development VM
+
+Deleting the VM also deletes its disk. Anything not pushed somewhere else (a
+git branch, Gerrit, or copied off with `gcloud compute scp`) is lost.
+
+```bash
+gcloud compute instances delete fuchsia-dev-x64 --zone=us-central1-a
+```
+
+To keep your work between sessions instead, stop the VM rather than deleting
+it. A stopped VM keeps its 300 GB disk.
+
+```bash
+gcloud compute instances stop fuchsia-dev-x64 --zone=us-central1-a
+```
 
 ## Updating the patches
 

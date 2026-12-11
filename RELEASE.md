@@ -19,7 +19,7 @@ what changed and takes minutes, so you can edit, build and run in a loop:
 
 1. Check out the pinned revision, or the new one when moving the pin, and
    apply `patches/` on a `debian-gui` branch (see
-   [Building it from scratch](DEVELOPMENT.md#3-building-it-from-scratch)).
+   [Develop locally](DEVELOPMENT.md#develop-locally)).
    When moving the pin, rebase `debian-gui` onto the new revision and fix the
    conflicts.
 2. Change, `fx build`, make a zip with `scripts/export-qemu-zip.sh`, run it,
