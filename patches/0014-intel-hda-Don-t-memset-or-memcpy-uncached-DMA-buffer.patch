@@ -1,6 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 21481c2fe91372ae63b815bce2b348db1a63101d Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
-Subject: [PATCH 16/16] [intel-hda] Don't memset or memcpy uncached DMA buffers
+Date: Thu, 10 Dec 2026 23:04:16 -0800
+Subject: [PATCH 14/14] [intel-hda] Don't memset or memcpy uncached DMA buffers
 
 The stream's buffer descriptor list and the CORB/RIRB page are mapped
 ZX_CACHE_POLICY_UNCACHED_DEVICE, which is Device memory on arm64. There,
@@ -59,6 +60,3 @@ index 769f5041542..25a88440438 100644
  }
  
  }  // namespace intel_hda
--- 
-2.56.1.839.g22a8290db9-goog
-

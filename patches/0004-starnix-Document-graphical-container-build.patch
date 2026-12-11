@@ -1,6 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From e80e1ac88576f204e6dad12c749ee8b3a65f07fb Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
-Subject: [PATCH 04/10] [starnix] Document graphical container build
+Date: Thu, 10 Dec 2026 23:03:16 -0800
+Subject: [PATCH 04/14] [starnix] Document graphical container build
 
 Document how to build a graphical Debian 12 (bookworm) X11 image
 with Xorg, Fluxbox, and xterm, configure GN args (`stardev_path` and
@@ -145,6 +146,3 @@ index 68fdd07053d..84ed446a41d 100644
  
  ```sh
  $ src/starnix/containers/stardev/start.sh
--- 
-2.56.1.839.g22a8290db9-goog
-

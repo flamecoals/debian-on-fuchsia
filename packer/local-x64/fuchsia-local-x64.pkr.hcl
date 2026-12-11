@@ -34,7 +34,7 @@ variable "user" {
 // Keep in sync with ../source and ../build-x64.
 variable "integration_revision" {
   type    = string
-  default = "48cc2dc852c34f38258ef2a58d2e9420d6c53e26"
+  default = "77fd94b6ef4aaa63ee9a8a8c0b93a0faa0d85ec2"
 }
 
 variable "fx_set_args" {

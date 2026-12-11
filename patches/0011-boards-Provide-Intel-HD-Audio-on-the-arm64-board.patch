@@ -1,17 +1,17 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From af96bfb3275116a11218b3266d057171e83f5956 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
-Subject: [PATCH 13/16] [boards] Provide Intel HD Audio on the arm64 board
+Date: Thu, 10 Dec 2026 23:04:16 -0800
+Subject: [PATCH 11/14] [boards] Provide Intel HD Audio on the arm64 board
 
 QEMU's virt machine can have an Intel HD Audio controller on its PCI
 bus (-device intel-hda), like the x64 board's q35. Provide the
 intel_hda feature so eng builds include its drivers.
-
 ---
  boards/arm64/BUILD.bazel | 1 +
  1 file changed, 1 insertion(+)
 
 diff --git a/boards/arm64/BUILD.bazel b/boards/arm64/BUILD.bazel
-index d2f5b73d592..4ccdea74534 100644
+index 34d576e78f4..49c41f63d99 100644
 --- a/boards/arm64/BUILD.bazel
 +++ b/boards/arm64/BUILD.bazel
 @@ -50,6 +50,7 @@ fuchsia_board_configuration(
@@ -22,6 +22,3 @@ index d2f5b73d592..4ccdea74534 100644
          "fuchsia::paravirtualization",
          "fuchsia::power",
          "fuchsia::pwm",
--- 
-2.56.1.839.g22a8290db9-goog
-

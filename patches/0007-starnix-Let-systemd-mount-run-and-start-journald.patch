@@ -1,6 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From cfe587ba656fadebbaaecc4bc50f5dc0fdd05f14 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
-Subject: [PATCH 07/10] [starnix] Let systemd mount /run and start journald
+Date: Thu, 10 Dec 2026 23:03:24 -0800
+Subject: [PATCH 07/14] [starnix] Let systemd mount /run and start journald
 
 Two gaps stopped Debian's systemd (252) from booting as a container's
 init:
@@ -26,10 +27,10 @@ Test: Debian bookworm with /sbin/init as the stardev init boots to
  2 files changed, 57 insertions(+), 7 deletions(-)
 
 diff --git a/src/starnix/kernel/core/vfs/socket/socket_unix.rs b/src/starnix/kernel/core/vfs/socket/socket_unix.rs
-index eef35255ec7..89b6de077e1 100644
+index ad33d88cdf6..43266c42a08 100644
 --- a/src/starnix/kernel/core/vfs/socket/socket_unix.rs
 +++ b/src/starnix/kernel/core/vfs/socket/socket_unix.rs
-@@ -38,8 +38,8 @@ use starnix_uapi::vfs::FdEvents;
+@@ -42,8 +42,8 @@ use starnix_uapi::vfs::FdEvents;
  use starnix_uapi::{
      __sk_buff, FIONREAD, SO_ACCEPTCONN, SO_ATTACH_BPF, SO_BROADCAST, SO_ERROR, SO_KEEPALIVE,
      SO_LINGER, SO_NO_CHECK, SO_PASSCRED, SO_PASSSEC, SO_PEERCRED, SO_PEERSEC, SO_RCVBUF,
@@ -40,7 +41,7 @@ index eef35255ec7..89b6de077e1 100644
  };
  use std::sync::Arc;
  use zerocopy::IntoBytes;
-@@ -142,6 +142,11 @@ struct UnixSocketInner {
+@@ -195,6 +195,11 @@ struct UnixSocketInner {
      /// See SO_KEEPALIVE.
      keepalive: bool,
  
@@ -52,7 +53,7 @@ index eef35255ec7..89b6de077e1 100644
      /// See SO_ATTACH_BPF.
      bpf_program: Option<UnixSocketFilter>,
  
-@@ -172,6 +177,7 @@ impl UnixSocket {
+@@ -264,6 +269,7 @@ impl UnixSocket {
                  reuseaddr: false,
                  reuseport: false,
                  keepalive: false,
@@ -60,7 +61,7 @@ index eef35255ec7..89b6de077e1 100644
                  bpf_program: None,
                  credentials: None,
                  state: UnixSocketState::Disconnected,
-@@ -424,6 +430,16 @@ impl UnixSocket {
+@@ -567,6 +573,16 @@ impl UnixSocket {
          inner.broadcast = broadcast;
      }
  
@@ -77,7 +78,7 @@ index eef35255ec7..89b6de077e1 100644
      fn get_no_check(&self) -> bool {
          let inner = self.lock();
          inner.no_check
-@@ -951,6 +967,10 @@ impl SocketOps for UnixSocket {
+@@ -1294,6 +1310,10 @@ impl SocketOps for UnixSocket {
                      let keepalive: u32 = optval.read(current_task)?;
                      self.set_keepalive(keepalive != 0);
                  }
@@ -88,15 +89,15 @@ index eef35255ec7..89b6de077e1 100644
                  SO_ATTACH_BPF => {
                      let fd: FdNumber = optval.read(current_task)?;
                      let object = get_bpf_object(current_task, fd)?;
-@@ -1004,6 +1024,7 @@ impl SocketOps for UnixSocket {
+@@ -1347,6 +1367,7 @@ impl SocketOps for UnixSocket {
                  SO_REUSEADDR => Ok((self.get_reuseaddr() as u32).as_bytes().to_vec()),
                  SO_REUSEPORT => Ok((self.get_reuseport() as u32).as_bytes().to_vec()),
                  SO_KEEPALIVE => Ok((self.get_keepalive() as u32).as_bytes().to_vec()),
 +                SO_TIMESTAMP => Ok((self.get_timestamp() as u32).as_bytes().to_vec()),
-                 SO_ERROR => Ok((0u32).as_bytes().to_vec()),
-                 _ => error!(ENOPROTOOPT),
-             },
-@@ -1365,6 +1386,34 @@ mod tests {
+                 // Per `socket(7)`:
+                 // > `SO_ERROR`: Get and clear the pending socket error. This socket option is
+                 // > read-only. Expects an integer.
+@@ -1793,6 +1814,34 @@ mod tests {
          .await;
      }
  
@@ -168,6 +169,3 @@ index b4d9ea3e88b..a57efc8ca76 100644
          assert!(FileMode::from_string(b"\x80".into()).is_err());
          assert!(FileMode::from_string(b"0999".into()).is_err());
      }
--- 
-2.56.1.839.g22a8290db9-goog
-

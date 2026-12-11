@@ -196,7 +196,7 @@ Fuchsia setup.
 
    ```bash
    ./run-emulator.sh console            # bash in the Debian container
-   ./run-emulator.sh ffx log            # Fuchsia logs, Xorg's and systemd's included
+   ./run-emulator.sh ffx log --symbolize off   # Fuchsia logs, Xorg's and systemd's included
    ./run-emulator.sh stop
    ```
 
@@ -246,14 +246,14 @@ both outputs):
 **By hand**, on a Linux x64 machine with a Fuchsia checkout:
 
 1. Check out the pinned revision: integration
-   `48cc2dc852c34f38258ef2a58d2e9420d6c53e26`, which pins fuchsia.git at
-   `2c3544d98fe`.
+   `77fd94b6ef4aaa63ee9a8a8c0b93a0faa0d85ec2`, which pins fuchsia.git at
+   `2c695788c22`.
 
    ```bash
    cd ~/fuchsia
    git -C integration fetch origin
-   git -C integration checkout --detach 48cc2dc852c34f38258ef2a58d2e9420d6c53e26
-   jiri update -local-manifest-project=integration
+   git -C integration checkout --detach 77fd94b6ef4aaa63ee9a8a8c0b93a0faa0d85ec2
+   jiri -j=8 update -local-manifest-project=integration
    ```
 
 2. Apply the patches:
@@ -384,7 +384,7 @@ Starnix has no ALSA devices (`/dev/snd`), so sound leaves the container over
 the network stack it shares with Fuchsia. PulseAudio runs system-wide
 (`/etc/pulse/system.pa`, `/etc/pulse/client.conf.d/starnix.conf`) with a null
 sink as the default, and serves the sink's monitor on a loopback TCP port. The
-audio bridge (patch `0014`, in the `stardev` package) connects to that port,
+audio bridge (patch `0012`, in the `stardev` package) connects to that port,
 and copies what it reads into the ring buffer of the first audio output that
 isn't a virtual-audio device, about 60 ms ahead of the hardware's read
 position. It writes silence when nothing arrives, and restarts after a 40 ms
@@ -395,9 +395,8 @@ The workbench product uses the audio device registry rather than
 intel-hda codec drivers are StreamConfig devices; so the bridge talks to the
 driver directly, through the `dev-audio-output` directory that `session_manager`
 offers the session. On QEMU, the device is an Intel HD Audio controller with
-QEMU's `hda-duplex` codec; the codec driver didn't load before patch `0011`,
-and arm64 didn't include the drivers before patch `0013`. Only playback is
-supported.
+QEMU's `hda-duplex` codec; arm64 didn't include the drivers before patch `0011`.
+Only playback is supported.
 
 Two workarounds keep long-running sound alive:
 
@@ -416,7 +415,7 @@ one failure in four before).
 
 ### The patches
 
-Applied in order with `git am` on top of fuchsia.git `2c3544d98fe`:
+Applied in order with `git am` on top of fuchsia.git `2c695788c22`:
 
 | Patch | What it does |
 |---|---|
@@ -429,17 +428,18 @@ Applied in order with `git am` on top of fuchsia.git `2c3544d98fe`:
 | `0007` [starnix] Let systemd mount /run and start journald | `mode=` mount options are octal with or without a leading `0` (systemd mounts `/run` with `mode=755`), and Unix sockets accept `SO_TIMESTAMP` (systemd-journald exits without it) |
 | `0008` [netlink] Answer RTM_GETROUTE route lookups | A non-dump `RTM_GETROUTE` with `RTA_DST` (`ip route get ADDRESS`) got no reply. Firefox's HTTP/3 stack sends one for every QUIC connection and waits for the answer with a blocking read, which hung its socket thread after the first page. Netlink now looks the route up in its copy of the routing table |
 | `0009` [starnix] Add an XRGB8888 (BGRA) framebuffer pixel format | The framebuffer was `R8G8B8A8` (red in the low byte). Xorg's default visual follows it, but its GLX visuals assume XRGB8888, so anything drawn through OpenGL (SDL's default renderer, e.g. Chocolate Doom) had red and blue swapped. New `framebuffer:pixel_format=bgra` feature argument, used by `stardev` |
-| `0010` [starnix][procfs] Count threads in /proc/<pid>/task's link count | Linux reports 2 plus the number of threads; Starnix reported 2. Chromium's zygote checks it is single-threaded from that count and aborted, so Chromium couldn't start its GPU process and exited |
-| `0011` [intel-hda] Name the QEMU codec's component qemu-audio-codec | The `intel_hda` bundle loads `meta/qemu-audio-codec.cm`, but the driver's manifest was generated as `meta/qemu.cm`, so QEMU's HDA codec had no driver (`ManifestNotFound`) |
-| `0012` [starnix] Report missing paths when connecting Unix sockets | `connect()` to a missing socket path returned `ECONNREFUSED` instead of `ENOENT`. PulseAudio then took the path for a stale socket, failed to remove it, and didn't start its native protocol |
-| `0013` [boards] Provide Intel HD Audio on the arm64 board | Includes the intel-hda drivers in arm64 eng builds; QEMU's `virt` machine takes `-device intel-hda` on its PCI bus |
-| `0014` [starnix][stardev] Play the container's sound through Fuchsia | The audio bridge (see [Sound](#sound)), and the `dev-audio-output` route from `session_manager` to the session |
-| `0015` [starnix] Show SECCOMP_RET_TRAP handlers the syscall's arguments | For a seccomp `SECCOMP_RET_TRAP`, Linux shows the `SIGSYS` handler the registers from syscall entry; Starnix put the syscall number in the return register, which on arm64 is also the first argument (`x0`). Firefox's sandboxed content processes trap file opens and forward them, with the arguments from the signal frame, to a broker; on arm64 they couldn't open fonts and never drew pages. x64 wasn't affected |
-| `0016` [intel-hda] Don't memset or memcpy uncached DMA buffers | The stream's buffer descriptor list and the CORB/RIRB page are mapped uncached, which on arm64 is Device memory, where `memset`'s `DC ZVA` always raises an alignment fault. Configuring a stream crashed the driver host, and the system rebooted in a loop under Hypervisor.framework ([#1](https://github.com/flamecoals/debian-on-fuchsia/issues/1)); QEMU's TCG doesn't model the fault. The driver now uses 32-bit volatile accesses there |
+| `0010` [starnix] Report missing paths when connecting Unix sockets | `connect()` to a missing socket path returned `ECONNREFUSED` instead of `ENOENT`. PulseAudio then took the path for a stale socket, failed to remove it, and didn't start its native protocol |
+| `0011` [boards] Provide Intel HD Audio on the arm64 board | Includes the intel-hda drivers in arm64 eng builds; QEMU's `virt` machine takes `-device intel-hda` on its PCI bus |
+| `0012` [starnix][stardev] Play the container's sound through Fuchsia | The audio bridge (see [Sound](#sound)), and the `dev-audio-output` route from `session_manager` to the session |
+| `0013` [starnix] Show SECCOMP_RET_TRAP handlers the syscall's arguments | For a seccomp `SECCOMP_RET_TRAP`, Linux shows the `SIGSYS` handler the registers from syscall entry; Starnix put the syscall number in the return register, which on arm64 is also the first argument (`x0`). Firefox's sandboxed content processes trap file opens and forward them, with the arguments from the signal frame, to a broker; on arm64 they couldn't open fonts and never drew pages. x64 wasn't affected |
+| `0014` [intel-hda] Don't memset or memcpy uncached DMA buffers | The stream's buffer descriptor list and the CORB/RIRB page are mapped uncached, which on arm64 is Device memory, where `memset`'s `DC ZVA` always raises an alignment fault. Configuring a stream crashed the driver host, and the system rebooted in a loop under Hypervisor.framework ([#1](https://github.com/flamecoals/debian-on-fuchsia/issues/1)); QEMU's TCG doesn't model the fault. The driver now uses 32-bit volatile accesses there |
 
 Patches `0001` to `0004` are based on earlier Fuchsia work, ported to the
 pinned revision; each commit message says what changed. `0005` to
-`0016` were written for this repo.
+`0014` were written for this repo. Two earlier patches — counting threads in
+`/proc/<pid>/task`'s link count (former `0010`) and naming the `intel-hda` QEMU
+codec component `qemu-audio-codec` (former `0011`) — were fixed upstream and
+dropped.
 
 ### arm64
 
@@ -484,8 +484,8 @@ on Google Cloud (see [Build it on Google Cloud](#build-it-on-google-cloud)).
 The templates check out Fuchsia at a fixed
 [integration](https://fuchsia.googlesource.com/integration) commit, so a build
 can be reproduced later and the patches apply. The `integration_revision`
-variable defaults to `48cc2dc852c34f38258ef2a58d2e9420d6c53e26`, which pins
-fuchsia.git at `2c3544d98fe` (2026-11-25).
+variable defaults to `77fd94b6ef4aaa63ee9a8a8c0b93a0faa0d85ec2`, which pins
+fuchsia.git at `2c695788c22` (2026-12-10).
 
 The scripts check out that commit in `integration/` and run
 `jiri update -local-manifest-project=integration`, which syncs every project to
@@ -890,7 +890,7 @@ git format-patch -o /path/to/debian-on-fuchsia/patches "$(git merge-base HEAD or
   hang (Firefox did); use logs (`MOZ_LOG`, `ffx log`) instead.
 - arm64 has been run in software emulation on x64 hosts and with
   Hypervisor.framework on an Apple Silicon Mac (v0.0.5 by the maintainer;
-  v0.0.6 boot-looped there, see patch `0016`). KVM on arm64 Linux hosts is
+  v0.0.6 boot-looped there, see patch `0014`). KVM on arm64 Linux hosts is
   untested. There is no arm64 emulator bundle. Software emulation doesn't
   catch faults that only hardware raises, such as alignment faults on Device
   memory.

@@ -1,6 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 08ca5bca6b86e064ba95b16f87dae072388cdab2 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
-Subject: [PATCH 01/10] [starnix] Support systemd init and console boot
+Date: Thu, 10 Dec 2026 23:02:19 -0800
+Subject: [PATCH 01/14] [starnix] Support systemd init and console boot
 
 Add kernel primitives required by unmodified Debian userspace and
 systemd initialization:
@@ -52,7 +53,7 @@ Test: Booted upstream Debian bookworm container in ffx emu
  13 files changed, 551 insertions(+), 81 deletions(-)
 
 diff --git a/src/starnix/kernel/core/task/cgroup.rs b/src/starnix/kernel/core/task/cgroup.rs
-index d82e4f6c3a7..88079bee24f 100644
+index d73152d8f1e..25c8d4a7b4a 100644
 --- a/src/starnix/kernel/core/task/cgroup.rs
 +++ b/src/starnix/kernel/core/task/cgroup.rs
 @@ -8,16 +8,20 @@
@@ -68,7 +69,7 @@ index d82e4f6c3a7..88079bee24f 100644
  use starnix_logging::{CATEGORY_STARNIX, log_warn, track_stub};
  use starnix_sync::{
      CgroupChildrenLock, CgroupPidTableLock, CgroupStateLock, CgroupV1Level, LockDepGuard,
-     LockDepMutex, allow_subclass,
+     LockDepMutex, LockGuarded, allow_subclass,
  };
  use starnix_uapi::errors::Errno;
 +use starnix_uapi::inotify_mask::InotifyMask;
@@ -439,10 +440,10 @@ index d82e4f6c3a7..88079bee24f 100644
  }
  
 diff --git a/src/starnix/kernel/core/task/current_task.rs b/src/starnix/kernel/core/task/current_task.rs
-index a5aeaa61309..0aafbbcfbe3 100644
+index 2bc7d99d34d..a3c1ec9ec40 100644
 --- a/src/starnix/kernel/core/task/current_task.rs
 +++ b/src/starnix/kernel/core/task/current_task.rs
-@@ -52,11 +52,11 @@ use starnix_uapi::user_address::{ArchSpecific, UserAddress, UserRef};
+@@ -54,11 +54,11 @@ use starnix_uapi::user_address::{UserAddress, UserRef};
  use starnix_uapi::vfs::ResolveFlags;
  use starnix_uapi::{
      CLONE_CHILD_CLEARTID, CLONE_CHILD_SETTID, CLONE_CLEAR_SIGHAND, CLONE_FILES, CLONE_FS,
@@ -459,7 +460,7 @@ index a5aeaa61309..0aafbbcfbe3 100644
  };
  use std::cell::{Ref, RefCell};
  use std::collections::VecDeque;
-@@ -1676,6 +1676,7 @@ impl CurrentTask {
+@@ -1904,6 +1904,7 @@ impl CurrentTask {
              | CLONE_CHILD_CLEARTID
              | CLONE_CHILD_SETTID
              | CLONE_VFORK
@@ -467,7 +468,7 @@ index a5aeaa61309..0aafbbcfbe3 100644
              | CLONE_NEWUTS
              | CLONE_PTRACE) as u64)
              | CLONE_CLEAR_SIGHAND;
-@@ -1701,6 +1702,7 @@ impl CurrentTask {
+@@ -1929,6 +1930,7 @@ impl CurrentTask {
          let clone_vm = flags & (CLONE_VM as u64) != 0;
          let clone_sighand = flags & (CLONE_SIGHAND as u64) != 0;
          let clone_vfork = flags & (CLONE_VFORK as u64) != 0;
@@ -475,7 +476,7 @@ index a5aeaa61309..0aafbbcfbe3 100644
          let clone_newuts = flags & (CLONE_NEWUTS as u64) != 0;
          let clone_into_cgroup = flags & CLONE_INTO_CGROUP != 0;
          let clone_clear_sighand = flags & (CLONE_CLEAR_SIGHAND as u64) != 0;
-@@ -1726,6 +1728,9 @@ impl CurrentTask {
+@@ -1954,6 +1956,9 @@ impl CurrentTask {
          if clone_thread && !clone_sighand {
              return error!(EINVAL);
          }
@@ -485,7 +486,7 @@ index a5aeaa61309..0aafbbcfbe3 100644
  
          if clone_pidfd && clone_thread {
              return error!(EINVAL);
-@@ -1771,7 +1776,14 @@ impl CurrentTask {
+@@ -2002,7 +2007,14 @@ impl CurrentTask {
              return error!(ENOSYS);
          }
  
@@ -501,10 +502,10 @@ index a5aeaa61309..0aafbbcfbe3 100644
              self.running_state().share_files()
          } else {
 diff --git a/src/starnix/kernel/core/task/thread_group.rs b/src/starnix/kernel/core/task/thread_group.rs
-index 1832285592d..01e50841ced 100644
+index 860ef48f7db..c24690c4191 100644
 --- a/src/starnix/kernel/core/task/thread_group.rs
 +++ b/src/starnix/kernel/core/task/thread_group.rs
-@@ -942,7 +942,8 @@ impl ThreadGroup {
+@@ -1009,7 +1009,8 @@ impl ThreadGroup {
              // Remove the process from the cgroup2 pid table after TG lock is dropped.
              // This function will hold the CgroupState lock which should be before the TG lock. See
              // more in lock_cgroup2_pid_table comments.
@@ -512,10 +513,10 @@ index 1832285592d..01e50841ced 100644
 +            let removed_cgroup =
 +                self.kernel.cgroups.lock_cgroup2_pid_table().remove_process(&self.leader);
  
-             self.detach_ptracees(&mut pids);
- 
-@@ -1079,6 +1080,11 @@ impl ThreadGroup {
-             self.kill_orphaned_pgrp(&pids, parent_tg.as_deref(), Some(self));
+             // We will need the immediate parent and the reaper. Once we have them, we can make
+             // sure to take the locks in the right order: parent before child.
+@@ -1158,6 +1159,11 @@ impl ThreadGroup {
+             self.kill_orphaned_pgrp(&pids, parent.as_deref(), Some(self));
  
              self.write().set_exited();
 +            std::mem::drop(pids);
@@ -527,10 +528,10 @@ index 1832285592d..01e50841ced 100644
              pids.remove_task(&task.tid);
              // From <https://man7.org/linux/man-pages/man2/PR_SET_PDEATHSIG.2const.html>:
 diff --git a/src/starnix/kernel/core/vfs/fs_node.rs b/src/starnix/kernel/core/vfs/fs_node.rs
-index 94bf5980201..22a4273633b 100644
+index adb479b05c6..075b4bbd2d5 100644
 --- a/src/starnix/kernel/core/vfs/fs_node.rs
 +++ b/src/starnix/kernel/core/vfs/fs_node.rs
-@@ -54,9 +54,9 @@ use starnix_uapi::{
+@@ -58,9 +58,9 @@ use starnix_uapi::{
      FALLOC_FL_COLLAPSE_RANGE, FALLOC_FL_INSERT_RANGE, FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE,
      FALLOC_FL_UNSHARE_RANGE, FALLOC_FL_ZERO_RANGE, LOCK_EX, LOCK_NB, LOCK_SH, LOCK_UN,
      STATX__RESERVED, STATX_ATIME, STATX_ATTR_VERITY, STATX_BASIC_STATS, STATX_BLOCKS, STATX_CTIME,
@@ -543,7 +544,7 @@ index 94bf5980201..22a4273633b 100644
  };
  use std::sync::atomic::{AtomicU32, Ordering};
  use std::sync::{Arc, OnceLock, Weak};
-@@ -2347,6 +2347,7 @@ impl FsNode {
+@@ -2996,6 +2996,7 @@ impl FsNode {
      pub fn statx(
          &self,
          current_task: &CurrentTask,
@@ -551,7 +552,7 @@ index 94bf5980201..22a4273633b 100644
          flags: StatxFlags,
          mask: u32,
      ) -> Result<statx, Errno> {
-@@ -2359,7 +2360,7 @@ impl FsNode {
+@@ -3008,7 +3009,7 @@ impl FsNode {
          }
  
          track_stub!(TODO("https://fxbug.dev/302594110"), "statx attributes");
@@ -560,7 +561,7 @@ index 94bf5980201..22a4273633b 100644
          let mut stx_attributes = 0;
          let stx_attributes_mask = STATX_ATTR_VERITY as u64;
  
-@@ -2377,7 +2378,8 @@ impl FsNode {
+@@ -3026,7 +3027,8 @@ impl FsNode {
                  | STATX_INO
                  | STATX_SIZE
                  | STATX_BLOCKS
@@ -571,10 +572,10 @@ index 94bf5980201..22a4273633b 100644
              stx_attributes,
              stx_nlink: info.link_count.try_into().map_err(|_| errno!(EINVAL))?,
 diff --git a/src/starnix/kernel/core/vfs/namespace.rs b/src/starnix/kernel/core/vfs/namespace.rs
-index d4d19b93567..c969847026e 100644
+index 95d7a5e0a9e..913fe13d60b 100644
 --- a/src/starnix/kernel/core/vfs/namespace.rs
 +++ b/src/starnix/kernel/core/vfs/namespace.rs
-@@ -318,6 +318,11 @@ impl MountInfo {
+@@ -370,6 +370,11 @@ impl MountInfo {
          None.into()
      }
  
@@ -587,7 +588,7 @@ index d4d19b93567..c969847026e 100644
      pub fn flags(&self) -> MountFlags {
          if let Some(handle) = &self.handle {
 diff --git a/src/starnix/kernel/core/vfs/socket/socket_netlink.rs b/src/starnix/kernel/core/vfs/socket/socket_netlink.rs
-index 4a1d9964aa9..9dea117674f 100644
+index 060baa83749..88bf78cf7fb 100644
 --- a/src/starnix/kernel/core/vfs/socket/socket_netlink.rs
 +++ b/src/starnix/kernel/core/vfs/socket/socket_netlink.rs
 @@ -7,7 +7,10 @@ use crate::vfs::socket::{SockOptValue, SocketDomain};
@@ -602,7 +603,7 @@ index 4a1d9964aa9..9dea117674f 100644
  use netlink::messaging::{
      AccessControl, MessageWithPermission, NetlinkContext, NetlinkMessageWithCreds, Permission,
      Sender, UnparsedNetlinkMessage,
-@@ -303,7 +306,8 @@ impl NetlinkSocketInner {
+@@ -227,7 +230,8 @@ impl NetlinkSocketInner {
          }
          if self.passcred {
              track_stub!(TODO("https://fxbug.dev/297373991"), "SCM_CREDENTIALS/SO_PASSCRED");
@@ -612,7 +613,7 @@ index 4a1d9964aa9..9dea117674f 100644
          }
  
          Ok(info)
-@@ -447,6 +451,16 @@ impl NetlinkSocketInner {
+@@ -370,6 +374,16 @@ impl NetlinkSocketInner {
                      let strict_chk: u32 = optval.read(current_task)?;
                      self.strict_chk = strict_chk != 0;
                  }
@@ -629,7 +630,7 @@ index 4a1d9964aa9..9dea117674f 100644
                  _ => return error!(ENOSYS),
              },
              _ => return error!(ENOSYS),
-@@ -1766,6 +1780,7 @@ impl AuditNetlinkClient {
+@@ -1689,6 +1703,7 @@ impl AuditNetlinkClient {
  pub struct AuditNetlinkSocket {
      /// Reference to the `AuditNetlinkClient` associated with self.
      audit_client: Arc<AuditNetlinkClient>,
@@ -637,19 +638,19 @@ index 4a1d9964aa9..9dea117674f 100644
  }
  
  impl AuditNetlinkSocket {
-@@ -1773,7 +1788,10 @@ impl AuditNetlinkSocket {
+@@ -1696,7 +1711,10 @@ impl AuditNetlinkSocket {
          if kernel.audit_logger().is_disabled() {
              return error!(EPROTONOSUPPORT);
          }
 -        Ok(Self { audit_client: Arc::new(AuditNetlinkClient::new(kernel.audit_logger())) })
 +        Ok(Self {
 +            audit_client: Arc::new(AuditNetlinkClient::new(kernel.audit_logger())),
-+            inner: NetlinkSocketInner::new(NetlinkFamily::Audit).into(),
++            inner: NetlinkSocketInner::new().into(),
 +        })
      }
  }
  
-@@ -1862,10 +1880,10 @@ impl SocketOps for AuditNetlinkSocket {
+@@ -1788,10 +1806,10 @@ impl SocketOps for AuditNetlinkSocket {
      fn connect(
          &self,
          _socket: &SocketHandle,
@@ -663,7 +664,7 @@ index 4a1d9964aa9..9dea117674f 100644
      }
  
      fn listen(&self, _socket: &Socket, _backlog: i32, _credentials: ucred) -> Result<(), Errno> {
-@@ -1879,40 +1897,40 @@ impl SocketOps for AuditNetlinkSocket {
+@@ -1805,40 +1823,40 @@ impl SocketOps for AuditNetlinkSocket {
      fn bind(
          &self,
          _socket: &Socket,
@@ -717,7 +718,7 @@ index 4a1d9964aa9..9dea117674f 100644
      }
  }
  
-@@ -2031,4 +2049,50 @@ mod tests {
+@@ -2946,4 +2964,50 @@ mod tests {
          })
          .await;
      }
@@ -725,7 +726,7 @@ index 4a1d9964aa9..9dea117674f 100644
 +    #[::fuchsia::test]
 +    async fn test_netlink_passcred_and_sol_netlink_opts() {
 +        crate::testing::spawn_kernel_and_run(async |current_task| {
-+            let mut socket = NetlinkSocketInner::new(NetlinkFamily::KobjectUevent);
++            let mut socket = NetlinkSocketInner::new();
 +            socket
 +                .setsockopt(current_task, SOL_SOCKET, SO_PASSCRED, sock_opt_value(1))
 +                .expect("SO_PASSCRED should succeed");
@@ -769,10 +770,10 @@ index 4a1d9964aa9..9dea117674f 100644
 +    }
  }
 diff --git a/src/starnix/kernel/core/vfs/syscalls.rs b/src/starnix/kernel/core/vfs/syscalls.rs
-index d7a4d1ce46a..6682de5d91a 100644
+index 864ebd566d2..44adb1eb1ae 100644
 --- a/src/starnix/kernel/core/vfs/syscalls.rs
 +++ b/src/starnix/kernel/core/vfs/syscalls.rs
-@@ -1063,7 +1063,7 @@ pub fn sys_statx(
+@@ -958,7 +958,7 @@ pub fn sys_statx(
      }
  
      let result = match lookup_at(current_task, dir_fd, user_path, LookupFlags::from(statx_flags)) {
@@ -1175,10 +1176,10 @@ index 958bde93427..e1b911934ce 100644
 +    }
  }
 diff --git a/src/starnix/modules/procfs/pid_directory.rs b/src/starnix/modules/procfs/pid_directory.rs
-index 9f6a6a2a184..018ba31261c 100644
+index d231ae4137c..da3dc4097db 100644
 --- a/src/starnix/modules/procfs/pid_directory.rs
 +++ b/src/starnix/modules/procfs/pid_directory.rs
-@@ -1153,7 +1153,8 @@ impl DynamicFileSource for FdInfoFile {
+@@ -1221,7 +1221,8 @@ impl DynamicFileSource for FdInfoFile {
          let pos = file.offset.read();
          let mut flags = file.flags();
          flags.set(OpenFlags::CLOEXEC, fd_flags.contains(FdFlags::CLOEXEC));
@@ -1188,7 +1189,7 @@ index 9f6a6a2a184..018ba31261c 100644
          if let Some(extra_fdinfo) = file.extra_fdinfo(current_task) {
              sink.write(extra_fdinfo.as_slice());
          }
-@@ -2267,7 +2268,9 @@ mod tests {
+@@ -2426,7 +2427,9 @@ mod tests {
              let mut buf = VecOutputBuffer::new(256);
              let n = fdinfo_file.read_at(current_task, 0, &mut buf).expect("read fdinfo");
              let text = String::from_utf8(buf.data()[..n].to_vec()).unwrap();
@@ -1199,7 +1200,7 @@ index 9f6a6a2a184..018ba31261c 100644
              assert_eq!(text, expected_initial);
  
              // 2. Advancing offset and setting FD_CLOEXEC are reflected lazily on next read from 0.
-@@ -2281,8 +2284,9 @@ mod tests {
+@@ -2440,8 +2443,9 @@ mod tests {
              let n2 = fdinfo_file.read_at(current_task, 0, &mut buf2).expect("read fdinfo after");
              let text2 = String::from_utf8(buf2.data()[..n2].to_vec()).unwrap();
              let expected_updated = format!(
@@ -1211,6 +1212,3 @@ index 9f6a6a2a184..018ba31261c 100644
              );
              assert_eq!(text2, expected_updated);
  
--- 
-2.56.1.839.g22a8290db9-goog
-

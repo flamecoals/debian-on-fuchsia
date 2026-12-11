@@ -165,11 +165,11 @@ Record timings next to the previous release's.
 
 **Browsers**
 
-- [ ] Chromium opens and shows Wikipedia (patch `0010`). The `--no-sandbox`
+- [ ] Chromium opens and shows Wikipedia. The `--no-sandbox`
       bar is expected.
 - [ ] Firefox ESR opens Wikipedia and then at least two more pages, so its
       network stack doesn't hang after the first one (patch `0008`). Text is
-      drawn on arm64 (patch `0015`). The weaker-sandbox bar is expected.
+      drawn on arm64 (patch `0013`). The weaker-sandbox bar is expected.
 
 **Sound**
 
@@ -186,7 +186,7 @@ Record timings next to the previous release's.
       `GALLIUM_DRIVER=softpipe`. That's a known issue, not a regression.
 - [ ] `AUDIO=none ./run-qemu.sh` boots, with no sound card.
 - [ ] If tested on a Mac: sound plays through Core Audio and the system
-      doesn't reboot when the stream starts (patch `0016`).
+      doesn't reboot when the stream starts (patch `0014`).
 
 **Emulator bundle (x64 only)**
 
@@ -194,7 +194,7 @@ Record timings next to the previous release's.
 - [ ] `./run-emulator.sh screenshot desktop.png` gives a visible (not blank)
       PNG.
 - [ ] `./run-emulator.sh console` gives a bash shell in the container.
-- [ ] `./run-emulator.sh ffx log` shows Xorg's and systemd's messages.
+- [ ] `./run-emulator.sh ffx log --symbolize off` shows Xorg's and systemd's messages.
 - [ ] `SSH_PORT=2222 ./run-emulator.sh start` then `ssh -p 2222 debian@localhost`
       works.
 - [ ] `./run-emulator.sh stop` stops it.

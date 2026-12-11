@@ -62,10 +62,10 @@ variable "fx_set_args" {
 
 // Integration commit to check out, for reproducible builds. Empty follows the
 // latest commit. The patches in ../../patches are made against this one:
-// 48cc2dc8 pins fuchsia.git at 2c3544d98fe (2026-11-25).
+// 77fd94b6 pins fuchsia.git at 2c695788c22 (2026-12-10).
 variable "integration_revision" {
   type    = string
-  default = "48cc2dc852c34f38258ef2a58d2e9420d6c53e26"
+  default = "77fd94b6ef4aaa63ee9a8a8c0b93a0faa0d85ec2"
 }
 
 // Debian suite of the container's root filesystem.

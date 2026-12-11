@@ -1,6 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 5cbe744514b6f8250b33a924ed86c41ae28f6252 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
-Subject: [PATCH 08/10] [netlink] Answer RTM_GETROUTE route lookups
+Date: Thu, 10 Dec 2026 23:03:24 -0800
+Subject: [PATCH 08/14] [netlink] Answer RTM_GETROUTE route lookups
 
 A non-dump RTM_GETROUTE request with an RTA_DST attribute asks which
 route packets to that address take (`ip route get ADDRESS`). Netlink
@@ -26,7 +27,6 @@ container on Starnix, `ip route get 208.80.153.224` and
 `ip -6 route get 2620:0:860:ed1a::1` print the default route through
 the emulator's gateway, and Firefox ESR 140 loads one Wikipedia page
 after another with HTTP/3 enabled.
-
 ---
  .../network/netlink/src/netlink_packet.rs     |   1 +
  .../network/netlink/src/protocol_family.rs    | 120 +++++++++++++++++-
@@ -46,7 +46,7 @@ index b4c824de151..d22a1f73b23 100644
          pub(crate) const ENOENT: Errno = Errno::new(libc::ENOENT).unwrap();
          pub(crate) const ENOTSUP: Errno = Errno::new(libc::ENOTSUP).unwrap();
 diff --git a/src/connectivity/network/netlink/src/protocol_family.rs b/src/connectivity/network/netlink/src/protocol_family.rs
-index 01e7e821914..6c3cd42c727 100644
+index 356c580c7e3..57a555715bd 100644
 --- a/src/connectivity/network/netlink/src/protocol_family.rs
 +++ b/src/connectivity/network/netlink/src/protocol_family.rs
 @@ -138,7 +138,7 @@ pub mod route {
@@ -304,6 +304,3 @@ index 4113f8902f9..81a2c830705 100644
                  },
                  RouteRequestArgs::New(args) => {
                      match self.handle_new_route_request(route_tables, interfaces_proxy, args).await
--- 
-2.56.1.839.g22a8290db9-goog
-

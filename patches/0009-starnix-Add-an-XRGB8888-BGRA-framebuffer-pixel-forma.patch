@@ -1,6 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 2aa29f4c03c9c8fcbda5174a27e906d463bf4d13 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
-Subject: [PATCH 09/10] [starnix] Add an XRGB8888 (BGRA) framebuffer pixel
+Date: Thu, 10 Dec 2026 23:03:38 -0800
+Subject: [PATCH 09/14] [starnix] Add an XRGB8888 (BGRA) framebuffer pixel
  format
 
 The framebuffer is R8G8B8A8: red in the low byte (`red.offset = 0`).
@@ -23,13 +24,12 @@ Test: framebuffer and runner unit tests (parse_pixel_format,
 parse_framebuffer_feature_args); in the Debian container, Xorg's
 default visual now has red mask 0xff0000, and Chocolate Doom, Xorg's
 fbdev clients and Firefox all show correct colors.
-
 ---
  src/starnix/containers/stardev/BUILD.gn   |  4 +-
  src/starnix/kernel/runner/src/features.rs | 17 +++++
- src/starnix/modules/framebuffer/lib.rs    | 90 ++++++++++++++++++++---
- src/starnix/modules/framebuffer/server.rs | 16 +++-
- 4 files changed, 112 insertions(+), 15 deletions(-)
+ src/starnix/modules/framebuffer/lib.rs    | 89 ++++++++++++++++++++---
+ src/starnix/modules/framebuffer/server.rs | 15 +++-
+ 4 files changed, 110 insertions(+), 15 deletions(-)
 
 diff --git a/src/starnix/containers/stardev/BUILD.gn b/src/starnix/containers/stardev/BUILD.gn
 index 0b6c4fd10ad..81a186336d9 100644
@@ -47,10 +47,10 @@ index 0b6c4fd10ad..81a186336d9 100644
        "rootfs_rw",
      ]
 diff --git a/src/starnix/kernel/runner/src/features.rs b/src/starnix/kernel/runner/src/features.rs
-index bf8b2041fb4..9ae7c36e588 100644
+index ab163df2fc8..eb595e9effe 100644
 --- a/src/starnix/kernel/runner/src/features.rs
 +++ b/src/starnix/kernel/runner/src/features.rs
-@@ -214,6 +214,12 @@ pub fn parse_features(
+@@ -205,6 +205,12 @@ pub fn parse_features(
              (Feature::Container, _) => features.container = true,
              (Feature::CustomArtifacts, _) => features.custom_artifacts = true,
              (Feature::Devtmpfs, _) => features.kernel.devtmpfs = true,
@@ -63,7 +63,7 @@ index bf8b2041fb4..9ae7c36e588 100644
              (Feature::Framebuffer | Feature::NetworkManager | Feature::WakeupTest, _) => {
                  modules.enable(&feature.to_string())
              }
-@@ -360,6 +366,17 @@ mod tests {
+@@ -359,6 +365,17 @@ mod tests {
          )
      }
  
@@ -82,10 +82,10 @@ index bf8b2041fb4..9ae7c36e588 100644
      fn parse_program_modules() {
          let start_info = test_start_info(
 diff --git a/src/starnix/modules/framebuffer/lib.rs b/src/starnix/modules/framebuffer/lib.rs
-index 8046581bfd4..9bdad36ce47 100644
+index b336dbc3b54..d622cdaf62f 100644
 --- a/src/starnix/modules/framebuffer/lib.rs
 +++ b/src/starnix/modules/framebuffer/lib.rs
-@@ -77,17 +77,65 @@ impl std::str::FromStr for AspectRatio {
+@@ -76,17 +76,65 @@ impl std::str::FromStr for AspectRatio {
      }
  }
  
@@ -155,7 +155,7 @@ index 8046581bfd4..9bdad36ce47 100644
  }
  
  /// Validates `framebuffer` module configuration `args`.
-@@ -121,11 +169,16 @@ impl Framebuffer {
+@@ -120,11 +168,16 @@ impl Framebuffer {
          enable_visual_debugging: bool,
          initial_view_id_annotation: String,
      ) -> Result<Arc<Framebuffer>, anyhow::Error> {
@@ -174,7 +174,7 @@ index 8046581bfd4..9bdad36ce47 100644
          })?;
  
          let graphics_class = registry.objects.graphics_class();
-@@ -147,6 +200,7 @@ impl Framebuffer {
+@@ -146,6 +199,7 @@ impl Framebuffer {
      /// If the `aspect_ratio` is `None`, the framebuffer will be scaled to the display.
      fn new(
          aspect_ratio: Option<AspectRatio>,
@@ -182,7 +182,7 @@ index 8046581bfd4..9bdad36ce47 100644
          enable_visual_debugging: bool,
          initial_view_id_annotation: String,
      ) -> Result<Self, Errno> {
-@@ -170,12 +224,11 @@ impl Framebuffer {
+@@ -169,12 +223,10 @@ impl Framebuffer {
          info.xres_virtual = info.xres;
          info.yres_virtual = info.yres;
          info.bits_per_pixel = 32;
@@ -192,14 +192,13 @@ index 8046581bfd4..9bdad36ce47 100644
 -        info.transp = fb_bitfield { offset: 24, length: 8, msb_right: 0 };
 +        pixel_layout.set_bitfields(&mut info);
  
--        if let Ok((server, memory, line_length)) = FramebufferServer::new(width, height) {
-+        if let Ok((server, memory, line_length)) =
-+            FramebufferServer::new(width, height, pixel_layout)
-+        {
-             let server = Arc::new(server);
-             let memory_len = memory.info()?.size_bytes as u32;
- 
-@@ -499,6 +552,21 @@ mod tests {
+-        let (server, memory, line_length) = match FramebufferServer::new(width, height) {
++        let server_result = FramebufferServer::new(width, height, pixel_layout);
++        let (server, memory, line_length) = match server_result {
+             Ok((server, memory, line_length)) => {
+                 let server = Arc::new(server);
+                 let memory_len = memory.info()?.size_bytes as u32;
+@@ -506,6 +558,21 @@ mod tests {
      use starnix_core::testing::{anon_test_file, map_memory, spawn_kernel_and_run};
      use starnix_core::vfs::{FileHandle, VecOutputBuffer};
  
@@ -222,7 +221,7 @@ index 8046581bfd4..9bdad36ce47 100644
          let line_length = width * (bpp / 8);
          let size = (line_length * height) as usize;
 diff --git a/src/starnix/modules/framebuffer/server.rs b/src/starnix/modules/framebuffer/server.rs
-index 279805b32fb..556f6cca99b 100644
+index 8cea2ae5349..97cf7e93ffb 100644
 --- a/src/starnix/modules/framebuffer/server.rs
 +++ b/src/starnix/modules/framebuffer/server.rs
 @@ -10,6 +10,7 @@
@@ -230,41 +229,40 @@ index 279805b32fb..556f6cca99b 100644
  //! `.cml`.
  
 +use crate::PixelLayout;
- use anyhow::anyhow;
+ use anyhow::{Context, anyhow};
  use fidl::endpoints::{create_proxy, create_request_stream};
  use fidl_fuchsia_element as felement;
-@@ -97,7 +98,11 @@ pub struct FramebufferServer {
+@@ -96,7 +97,11 @@ pub struct FramebufferServer {
  impl FramebufferServer {
      /// Returns a `FramebufferServer` that has created a scene and registered a buffer with
      /// Flatland, along with the allocated line length (stride).
--    pub fn new(width: u32, height: u32) -> Result<(Self, Arc<MemoryObject>, u32), Errno> {
+-    pub fn new(width: u32, height: u32) -> Result<(Self, Arc<MemoryObject>, u32), anyhow::Error> {
 +    pub fn new(
 +        width: u32,
 +        height: u32,
 +        pixel_layout: PixelLayout,
-+    ) -> Result<(Self, Arc<MemoryObject>, u32), Errno> {
++    ) -> Result<(Self, Arc<MemoryObject>, u32), anyhow::Error> {
          let allocator = connect_to_protocol_sync::<fuicomposition::AllocatorMarker>()
-             .map_err(|_| errno!(ENOENT))?;
-         let flatland =
-@@ -105,7 +110,8 @@ impl FramebufferServer {
-         flatland.set_debug_name("StarnixFrameBufferServer").map_err(|_| errno!(EINVAL))?;
+             .context("Failed to connect to Flatland Allocator")?;
+         let flatland = connect_to_protocol::<fuicomposition::FlatlandMarker>()
+@@ -106,7 +111,7 @@ impl FramebufferServer {
+             .context("Failed to set Flatland debug name")?;
  
          let (memory, line_length) =
--            init_fb_scene(&flatland, &allocator, width, height).map_err(|_| errno!(EINVAL))?;
-+            init_fb_scene(&flatland, &allocator, width, height, pixel_layout)
-+                .map_err(|_| errno!(EINVAL))?;
+-            init_fb_scene(&flatland, &allocator, width, height).with_context(|| {
++            init_fb_scene(&flatland, &allocator, width, height, pixel_layout).with_context(|| {
+                 format!("Failed to initialize framebuffer scene ({width}x{height})")
+             })?;
  
-         let (presentation_sender, presentation_receiver) = unbounded();
-         Ok((
-@@ -141,6 +147,7 @@ fn init_fb_scene(
+@@ -146,6 +151,7 @@ fn init_fb_scene(
      allocator: &fuicomposition::AllocatorSynchronousProxy,
      width: u32,
      height: u32,
 +    pixel_layout: PixelLayout,
  ) -> Result<(MemoryObject, u32), anyhow::Error> {
-     flatland
-         .create_transform(&ROOT_TRANSFORM_ID)
-@@ -161,7 +168,10 @@ fn init_fb_scene(
+     flatland.create_transform(&ROOT_TRANSFORM_ID).context("error creating transform")?;
+     flatland.set_root_transform(&ROOT_TRANSFORM_ID).context("error setting root transform")?;
+@@ -162,7 +168,10 @@ fn init_fb_scene(
                      let mut buffer_allocator = BufferCollectionAllocator::new(
                          width,
                          height,
@@ -276,6 +274,3 @@ index 279805b32fb..556f6cca99b 100644
                          FrameUsage::Cpu,
                          1,
                      )?;
--- 
-2.56.1.839.g22a8290db9-goog
-

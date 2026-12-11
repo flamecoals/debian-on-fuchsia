@@ -1,6 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 33920ef5de12f433fe8f3ea17ae5b8ffb8a2d910 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
-Subject: [PATCH 06/10] [virtio-input] Reset mouse motion after each report
+Date: Thu, 10 Dec 2026 23:03:16 -0800
+Subject: [PATCH 06/14] [virtio-input] Reset mouse motion after each report
 
 The virtio mouse driver kept rel_x, rel_y and rel_wheel in its report
 across EV_SYN, and never initialized them. Virtio (like evdev) only
@@ -154,6 +155,3 @@ index 1df381d90e0..148f71caca7 100644
  TEST_F(VirtioInputTest, KeyboardReportDescriptor) {
    HidKeyboard hid_keyboard(std::string("test_product"), std::string("test_serial"));
    fidl::Arena<> allocator;
--- 
-2.56.1.839.g22a8290db9-goog
-

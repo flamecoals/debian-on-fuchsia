@@ -49,9 +49,9 @@ fx help > /dev/null
 if [[ -n "$INTEGRATION_REVISION" ]]; then
   git -C integration fetch --quiet origin
   git -C integration checkout --quiet --detach "$INTEGRATION_REVISION"
-  jiri update -local-manifest-project=integration
+  jiri -j=8 update -local-manifest-project=integration
 else
-  jiri update
+  jiri -j=8 update
 fi
 echo "integration revision: $(git -C integration rev-parse HEAD)"
 echo "fuchsia revision: $(git rev-parse HEAD)"

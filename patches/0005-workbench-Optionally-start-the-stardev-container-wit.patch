@@ -1,6 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 61b76b9d5367aaded4779dea5ebfd3eb9afba21e Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
-Subject: [PATCH 05/10] [workbench] Optionally start the stardev container with
+Date: Thu, 10 Dec 2026 23:03:16 -0800
+Subject: [PATCH 05/14] [workbench] Optionally start the stardev container with
  the session
 
 Add a `workbench_session_autostart_stardev` GN arg. When set, the
@@ -256,6 +257,3 @@ index 84ed446a41d..2a5462c15c3 100644
  
  #### Manual launch in Starnix playground
  
--- 
-2.56.1.839.g22a8290db9-goog
-
