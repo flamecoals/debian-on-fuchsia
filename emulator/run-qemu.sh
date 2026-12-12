@@ -88,8 +88,20 @@ if [[ "$arch" == x64 ]]; then
   case "$ACCEL" in
     kvm) accel=(-accel kvm -cpu host) ;;
     # Software emulation. QEMU's default and Haswell CPU models hang in the
-    # boot shim under TCG; `max` works.
-    tcg) accel=(-accel tcg -cpu max)
+    # boot shim under TCG. `max` boots, but reports AuthenticAMD family 6
+    # model 6 (qemu64), which Debian 12's LLVM 15 (Mesa llvmpipe) misidentifies
+    # as 32-bit Athlon and aborts OpenGL/SDL apps with "64-bit code requested
+    # on a subtarget that doesn't support it!". Family 15 (K8) fixes CPUID
+    # without losing any features. QEMU 7.x's multi-threaded TCG also segfaults
+    # in memory_region_dispatch_read when Zircon's bus-pci binds; single-thread
+    # TCG avoids it.
+    tcg) qemu_major="$("$qemu" --version 2>/dev/null | sed -n 's/.*version \([0-9]*\)\..*/\1/p' | head -n1)"
+         if [[ -n "$qemu_major" && "$qemu_major" -lt 8 ]]; then
+           tcg_opts="tcg,thread=single"
+         else
+           tcg_opts="tcg"
+         fi
+         accel=(-accel "$tcg_opts" -cpu max,family=15)
          echo "No KVM: using software emulation; the desktop takes about 5 minutes." >&2 ;;
     *) echo "ACCEL must be kvm or tcg" >&2; exit 1 ;;
   esac
@@ -138,7 +150,20 @@ fi
 # instead (QEMU's Cocoa window started it at 640x480).
 
 # The container's SSH server listens on 2222 (Fuchsia's own has port 22).
-ssh_port="${SSH_PORT:-2222}"
+# If SSH_PORT wasn't set and 2222 is already taken (e.g. when running inside
+# another debian-on-fuchsia container), pick the next free port.
+if [[ -z "${SSH_PORT:-}" ]]; then
+  ssh_port=2222
+  while (exec 3<>/dev/tcp/127.0.0.1/"$ssh_port") 2>/dev/null; do
+    ssh_port=$((ssh_port + 1))
+    if [[ "$ssh_port" -ge 2232 ]]; then break; fi
+  done
+  if [[ "$ssh_port" != 2222 ]]; then
+    echo "Port 2222 is in use; forwarding guest SSH to localhost:${ssh_port} (ssh -p ${ssh_port} debian@localhost)." >&2
+  fi
+else
+  ssh_port="$SSH_PORT"
+fi
 
 exec "$qemu" \
   "${machine[@]}" \

@@ -1,0 +1,91 @@
+From a23e3498ca82d01875748cb42f32a11c213b22a7 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Date: Fri, 11 Dec 2026 20:45:38 -0800
+Subject: [PATCH] [starnix] Handle MSG_ERRQUEUE and FIONREAD on datagram
+ sockets
+
+libslirp (QEMU's user-mode networking stack) handles incoming UDP
+datagrams in sorecvfrom() by first calling recvmsg(..., MSG_ERRQUEUE) to
+check for pending ICMP errors, then ioctl(fd, FIONREAD, &len) to size
+the mbuf before calling recvfrom().
+
+On zxio-backed sockets:
+1. ZxioBackedSocket::read() only returned EAGAIN for MSG_ERRQUEUE on
+   SocketType::Stream. For SocketType::Datagram it passed MSG_ERRQUEUE
+   through to zxio, which ignores the flag and consumes the real UDP
+   reply from the receive queue, causing libslirp to treat every reply
+   as an ICMP error and drop it. Return EAGAIN for MSG_ERRQUEUE on all
+   zxio-backed sockets.
+2. ZxioBackedSocket::ioctl() only handled FIONREAD on SocketType::Stream
+   and returned ENOTTY on SocketType::Datagram. Handle FIONREAD on
+   datagram sockets by peeking the next datagram length with
+   zxio.recvmsg(&mut [], MSG_PEEK | MSG_TRUNC), returning 0 when no
+   datagram is queued.
+
+Together these fix UDP forwarding (including DNS and apt) when running
+QEMU with -netdev user inside Starnix, such as debian-on-fuchsia inside
+debian-on-fuchsia.
+
+Test: Booted debian-on-fuchsia inside debian-on-fuchsia on x64; DNS
+      (getent hosts deb.debian.org) and apt-get update/install succeed
+      in the nested container.
+Change-Id: I1d0fce4f1eb7995f90a2abee8917a0decc311fea
+---
+ .../core/vfs/socket/socket_backed_by_zxio.rs  | 27 ++++++++++++++++---
+ 1 file changed, 23 insertions(+), 4 deletions(-)
+
+diff --git a/src/starnix/kernel/core/vfs/socket/socket_backed_by_zxio.rs b/src/starnix/kernel/core/vfs/socket/socket_backed_by_zxio.rs
+index 5eff485cd3b..b903108767c 100644
+--- a/src/starnix/kernel/core/vfs/socket/socket_backed_by_zxio.rs
++++ b/src/starnix/kernel/core/vfs/socket/socket_backed_by_zxio.rs
+@@ -26,7 +26,7 @@ use linux_uapi::{IP_MULTICAST_ALL, IP_PASSSEC};
+ use starnix_logging::{log_error, log_warn, track_stub};
+ use starnix_syscalls::{SUCCESS, SyscallArg, SyscallResult};
+ use starnix_uapi::auth::{CAP_NET_ADMIN, CAP_NET_BIND_SERVICE, CAP_NET_RAW};
+-use starnix_uapi::errors::{ENOTSUP, Errno, ErrnoCode};
++use starnix_uapi::errors::{EAGAIN, ENOTSUP, Errno, ErrnoCode};
+ use starnix_uapi::user_address::{UserAddress, UserRef};
+ use starnix_uapi::vfs::FdEvents;
+ use starnix_uapi::{
+@@ -646,9 +646,9 @@ impl SocketOps for ZxioBackedSocket {
+         data: &mut dyn OutputBuffer,
+         flags: SocketMessageFlags,
+     ) -> Result<MessageReadInfo, Errno> {
+-        // MSG_ERRQUEUE is not supported for TCP sockets, but it's expected to fail with EAGAIN.
+-        if socket.socket_type == SocketType::Stream && flags.contains(SocketMessageFlags::ERRQUEUE)
+-        {
++        // MSG_ERRQUEUE is not supported by zxio sockets, but it's expected to fail with EAGAIN
++        // rather than consuming a normal packet from the receive queue.
++        if flags.contains(SocketMessageFlags::ERRQUEUE) {
+             return error!(EAGAIN);
+         }
+ 
+@@ -945,6 +945,25 @@ impl SocketOps for ZxioBackedSocket {
+                 current_task.write_object(UserRef::<i32>::new(user_addr), &available)?;
+                 Ok(SUCCESS)
+             }
++            FIONREAD if socket.socket_type == SocketType::Datagram => {
++                let flags = uapi::MSG_PEEK | uapi::MSG_TRUNC;
++                let available = match self.zxio.recvmsg(&mut [], flags) {
++                    Ok(Ok(info)) => info.message_length,
++                    Ok(Err(out_code)) => {
++                        let err = errno_from_zxio_code!(out_code);
++                        if err.code == EAGAIN {
++                            0
++                        } else {
++                            return Err(err);
++                        }
++                    }
++                    Err(zx::Status::SHOULD_WAIT) => 0,
++                    Err(status) => return Err(from_status_like_fdio!(status)),
++                };
++                let available: i32 = available.try_into().map_err(|_| errno!(EINVAL))?;
++                current_task.write_object(UserRef::<i32>::new(user_addr), &available)?;
++                Ok(SUCCESS)
++            }
+             _ => error!(ENOTTY),
+         }
+     }
+-- 
+2.47.3
+

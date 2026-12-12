@@ -435,10 +435,11 @@ Applied in order with `git am` on top of fuchsia.git `2c695788c22`:
 | `0012` [starnix][stardev] Play the container's sound through Fuchsia | The audio bridge (see [Sound](#sound)), and the `dev-audio-output` route from `session_manager` to the session |
 | `0013` [starnix] Show SECCOMP_RET_TRAP handlers the syscall's arguments | For a seccomp `SECCOMP_RET_TRAP`, Linux shows the `SIGSYS` handler the registers from syscall entry; Starnix put the syscall number in the return register, which on arm64 is also the first argument (`x0`). Firefox's sandboxed content processes trap file opens and forward them, with the arguments from the signal frame, to a broker; on arm64 they couldn't open fonts and never drew pages. x64 wasn't affected |
 | `0014` [intel-hda] Don't memset or memcpy uncached DMA buffers | The stream's buffer descriptor list and the CORB/RIRB page are mapped uncached, which on arm64 is Device memory, where `memset`'s `DC ZVA` always raises an alignment fault. Configuring a stream crashed the driver host, and the system rebooted in a loop under Hypervisor.framework ([#1](https://github.com/flamecoals/debian-on-fuchsia/issues/1)); QEMU's TCG doesn't model the fault. The driver now uses 32-bit volatile accesses there |
+| `0015` [starnix] Handle MSG_ERRQUEUE and FIONREAD on datagram sockets | `libslirp` (QEMU's `-netdev user`) handles incoming UDP packets by calling `recvmsg(..., MSG_ERRQUEUE)` and then `ioctl(fd, FIONREAD, &len)` before `recvfrom()`. Starnix only returned `EAGAIN` for `MSG_ERRQUEUE` on stream sockets (on datagram sockets `zxio` ignored the flag and consumed the real reply packet) and only handled `FIONREAD` on stream sockets (`ENOTTY` on datagram sockets), dropping all UDP replies (including DNS) when running QEMU inside Starnix |
 
 Patches `0001` to `0004` are based on earlier Fuchsia work, ported to the
 pinned revision; each commit message says what changed. `0005` to
-`0014` were written for this repo. Two earlier patches — counting threads in
+`0015` were written for this repo. Two earlier patches — counting threads in
 `/proc/<pid>/task`'s link count (former `0010`) and naming the `intel-hda` QEMU
 codec component `qemu-audio-codec` (former `0011`) — were fixed upstream and
 dropped.
@@ -903,15 +904,12 @@ git format-patch -o /path/to/debian-on-fuchsia/patches "$(git merge-base HEAD or
   hardware raises, such as alignment faults on Device memory.
 - On macOS, QEMU prints `audio: Can not open 'adc'` when Core Audio's input
   can't be opened (no microphone permission). Playback still works.
-- Chocolate Doom (`apt install chocolate-doom freedoom`) can abort right after
-  `ST_Init` with `LLVM ERROR: 64-bit code requested on a subtarget that doesn't
-  support it!`, which comes from Mesa's llvmpipe OpenGL renderer. Seen with
-  v0.0.5 under KVM (QEMU 10.0.13, Intel Core i5-9300H host); the same command
-  ran on v0.0.2 on that host. The guest's `/proc/cpuinfo` does list `lm`. The
-  cause hasn't been found. Mesa's non-LLVM renderer works, with correct colors,
-  but is slow:
-  `GALLIUM_DRIVER=softpipe /usr/games/chocolate-doom -iwad /usr/share/games/doom/freedoom1.wad -window -nosound`
-  (the [Doom demo](demo/v0.0.5-doom.mp4) runs it this way).
+- Under x64 TCG, QEMU's `-cpu max` reports CPUID `AuthenticAMD` family 6 model
+  6 (`qemu64`), which Debian 12's LLVM 15 (Mesa `llvmpipe`) misidentifies as
+  32-bit Athlon and aborts OpenGL/SDL apps with `LLVM ERROR: 64-bit code
+  requested on a subtarget that doesn't support it!`. `run-qemu.sh` passes
+  `-cpu max,family=15` under TCG to avoid this. (If running QEMU directly with
+  `-cpu max`, `GALLIUM_DRIVER=softpipe` works around it.)
 - systemd can't detect that it runs in a container (Starnix starts init with
   an empty environment), so units that would be skipped in a container are
   masked by name instead.
