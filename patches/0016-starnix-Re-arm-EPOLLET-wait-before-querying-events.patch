@@ -1,0 +1,56 @@
+From 5d651b03cea48e6ac75be67d110753177b7d5226 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Date: Sun, 13 Dec 2026 16:17:46 -0800
+Subject: [PATCH 16/19] [starnix] Re-arm EPOLLET wait before querying events
+
+In EpollFileObject::wait_with_lazy_deadline(), re-arm the edge-triggered
+wait (wait_on_file_edge_triggered) before calling target.query_events(),
+and OR the re-queried events into reported_events.
+
+Previously, query_events() ran before re-arming ZX_WAIT_ASYNC_EDGE,
+creating a race window where data arriving on a socket between
+query_events() and re-arming was never observed and Go netpoller
+clients (such as cipd) stalled indefinitely with unread data in Recv-Q.
+
+Change-Id: Id0c048fb5f1b4ba8c3b9ca14369c2905ee631596
+---
+ src/starnix/kernel/core/vfs/epoll.rs | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/src/starnix/kernel/core/vfs/epoll.rs b/src/starnix/kernel/core/vfs/epoll.rs
+index 5ff7e67590e..7862d241ea5 100644
+--- a/src/starnix/kernel/core/vfs/epoll.rs
++++ b/src/starnix/kernel/core/vfs/epoll.rs
+@@ -484,16 +484,26 @@ impl EpollFileObject {
+             // so ignore the None case.
+             let Some(wait) = state.wait_objects.get_mut(&pending_event.key) else { continue };
+ 
+-            let reported_events = pending_event.events & wait.events;
+-            result.push(EpollEvent::new(reported_events, wait.data));
+-
+             // Files marked with `EPOLLONESHOT` should only notify
+             // once and need to be rearmed manually with epoll_ctl_mod().
+             if wait.events.contains(FdEvents::EPOLLONESHOT) {
++                let reported_events = pending_event.events & wait.events;
++                result.push(EpollEvent::new(reported_events, wait.data));
+                 continue;
+             }
+ 
++            // Re-arm the edge-triggered wait before re-querying events so any
++            // 0 -> 1 transition (e.g. ZX_SOCKET_READABLE arriving between
++            // process_triggered_events() and ZX_WAIT_ASYNC_EDGE) is not lost.
+             self.wait_on_file_edge_triggered(current_task, pending_event.key, wait)?;
++            let current_events = if let Some(target) = wait.target() {
++                let _token = allow_subclass();
++                target.query_events(current_task)?
++            } else {
++                FdEvents::empty()
++            };
++            let reported_events = (pending_event.events | current_events) & wait.events;
++            result.push(EpollEvent::new(reported_events, wait.data));
+ 
+             if !wait.events.contains(FdEvents::EPOLLET) {
+                 state.recheck_list.push(pending_event.key);
+-- 
+2.47.3
+

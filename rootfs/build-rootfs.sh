@@ -70,6 +70,11 @@ trap 'rm -rf "$work"' EXIT
 # Configuration script run inside the image at the end (not kept in it).
 tar -C "$here/hooks" --owner=0 --group=0 --numeric-owner -cf "$work/hooks.tar" configure.sh
 
+extra_mmdebstrap_args=()
+if [[ "$(uname -r)" == *starnix* ]]; then
+  extra_mmdebstrap_args+=(--aptopt='APT::Sandbox::User "root"')
+fi
+
 echo "Building Debian $suite $arch rootfs (mode: $mode)..."
 "$mmdebstrap" \
   --mode="$mode" \
@@ -77,6 +82,7 @@ echo "Building Debian $suite $arch rootfs (mode: $mode)..."
   --architectures="$arch" \
   --skip=output/dev \
   --include="$(IFS=,; echo "${packages[*]}")" \
+  "${extra_mmdebstrap_args[@]}" \
   --customize-hook="tar-in '$work/overlay.tar' /" \
   --customize-hook="tar-in '$work/hooks.tar' /tmp" \
   --customize-hook='chroot "$1" sh /tmp/configure.sh && rm "$1"/tmp/configure.sh' \

@@ -1,0 +1,39 @@
+From d6e79757a40e43e2c6ddab5cf95f1f620cda58be Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Date: Sun, 13 Dec 2026 16:17:47 -0800
+Subject: [PATCH 19/19] [starnix] Return ENOTSUP for POSIX ACL xattrs
+
+Return ENOTSUP from FsNode::check_xattr_access() for
+system.posix_acl_access and system.posix_acl_default rather than
+requiring CAP_SYS_ADMIN or falling through to raw xattr storage.
+
+Without this, GNU cp -p fails with EPERM for non-root users on remotefs
+(Fxfs) and strips permissions to 0700+/0600+ for root on tmpfs (breaking
+mmdebstrap usrmerge and base-files) because raw xattr writes do not
+synchronize inode mode bits.
+
+Change-Id: Id37af898634261b397f4914a7a9945ba24747dcb
+---
+ src/starnix/kernel/core/vfs/fs_node.rs | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/starnix/kernel/core/vfs/fs_node.rs b/src/starnix/kernel/core/vfs/fs_node.rs
+index 075b4bbd2d5..dc3bfaa67f8 100644
+--- a/src/starnix/kernel/core/vfs/fs_node.rs
++++ b/src/starnix/kernel/core/vfs/fs_node.rs
+@@ -3096,6 +3096,12 @@ impl FsNode {
+             // Trusted extended attributes require `CAP_SYS_ADMIN` to read or write.
+             security::check_task_capable(current_task, CAP_SYS_ADMIN).map_err(enodata_if_read)?;
+         } else if name.starts_with(XATTR_SYSTEM_PREFIX.to_bytes()) {
++            if PosixAclKind::from_xattr_name(name).is_some() {
++                // POSIX ACL xattrs are not yet wired to the VFS POSIX ACL subsystem;
++                // return ENOTSUP so userspace (e.g., GNU `cp -p`) falls back to `fchmod(2)`
++                // instead of storing a raw xattr without updating mode bits or failing with EPERM.
++                return error!(ENOTSUP);
++            }
+             // System extended attributes have attribute-specific access policy.
+             // TODO: https://fxbug.dev/460734830 -  Revise how system extended attributes are
+             // access-controlled.
+-- 
+2.47.3
+

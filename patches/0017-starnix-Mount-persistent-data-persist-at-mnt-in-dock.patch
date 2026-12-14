@@ -1,0 +1,45 @@
+From 5346c2d760176654430d9400d4dfb67b3206dd5b Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Date: Sun, 13 Dec 2026 16:17:47 -0800
+Subject: [PATCH 17/19] [starnix] Mount persistent /data/persist at /mnt in
+ docker containers
+
+Request optional storage capability "data" at /data and add a
+"/mnt:remotefs:/data/persist:nodev,relatime,nofail" mount in
+gen_docker_container so containers have persistent, executable Fxfs
+storage that scales transparently when fxfs.qcow2 is resized.
+
+Change-Id: Ib0b64b66b11af0880a3a53ff66bcca5cbf6996e8
+---
+ src/starnix/tools/gen_docker_container/src/main.rs | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/src/starnix/tools/gen_docker_container/src/main.rs b/src/starnix/tools/gen_docker_container/src/main.rs
+index 61a165af583..41939961883 100644
+--- a/src/starnix/tools/gen_docker_container/src/main.rs
++++ b/src/starnix/tools/gen_docker_container/src/main.rs
+@@ -57,6 +57,7 @@ fn main() -> Result<()> {
+         "/proc:proc::nosuid,nodev,noexec,relatime",
+         "/sys:sysfs::nosuid,nodev,noexec,relatime",
+         "/tmp:tmpfs",
++        "/mnt:remotefs:/data/persist:nodev,relatime,nofail",
+     ];
+ 
+     let mut features = cmd.features.clone();
+@@ -117,6 +118,13 @@ fn generate_container_manifest(
+         "include": [
+             "//src/starnix/containers/container.shard.cml",
+         ],
++        "use": [
++            {
++                "storage": "data",
++                "path": "/data",
++                "availability": "optional",
++            },
++        ],
+         "program": {
+             "runner": "starnix",
+             "features": features,
+-- 
+2.47.3
+
