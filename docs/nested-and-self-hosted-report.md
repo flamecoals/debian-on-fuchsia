@@ -84,27 +84,27 @@ After building `workbench_eng.x64` from scratch inside the VM and exporting `/mn
 
 ---
 
-## 3. Performance Comparison: Inside VM vs Outside VM
+## 3. Performance Comparison: Inside VM (`v0.1.3` & `v0.1.4`) vs Outside VM
 
-All measurements were taken on the same host (`ashbot`, Ryzen 9 9950X, 32 threads, 60.5 GiB RAM, NVMe).
+All measurements were taken on the same host (`ashbot`, Ryzen 9 9950X, 32 threads, 60.5 GiB RAM, NVMe) with the same outer VM sizing (`MEM=49152`, `SMP=16` KVM, `500G` `fxfs.qcow2` at `/mnt`).
 
-| Stage / Workload | Outside VM (Native Linux, 32 threads) | Inside VM (`debian-on-fuchsia`, 16 vCPUs KVM) | Ratio (In-VM / Native) | Notes |
-|---|---:|---:|---:|---|
-| `jiri update` checkout (`-j=6`, 41 GiB, 127 CIPD pkgs) | 37m 18s | **37m 02s** (2,222s) | **0.99×** | Network-bound; Fxfs unzip peaked at 447 MB/s |
-| `git am` (15 patches) | ~4s | **4s** | **~1.0×** | Instantaneous |
-| `rootfs/build-rootfs.sh` (`mmdebstrap`, 786 MiB) | 1m 11s | **49s** | **0.69×** | Runs in RAM-backed `/tmp` (`tmpfs`) + network-bound apt |
-| `fx set` (GN generation) | ~15–20s | **34s** | **~1.7–2.2×** | Single-process GN on 16 vCPUs |
-| `fx build` (`workbench_eng.x64-release`, full cold build) | **32m 54s** | **~35h 43m** active wall time | **~65×** | See bottleneck analysis below |
-| Peak RAM during `fx build` | 37.0 GiB | **31.2 GiB** (`32,707,712 KiB`) | **0.84×** | 0 B swap used in VM (47 GiB guest RAM) |
-| Peak disk usage (`/mnt/fuchsia`) | ~130 GiB | **135 GiB** | **~1.04×** | 500 GiB `fxfs.qcow2` (27% used) |
-| Incremental `product_bundle_eng.x64` Bazel step | 21.3s | **77.2s** | **3.6×** | 22,336 Bazel cache hits, 3 sandboxed actions |
-| `export-qemu-zip.sh` (378 MiB zip) | 7s | **10s** | **1.4×** | Sequential read/zip on Fxfs |
-| Boot to SSH / desktop (x64 KVM) | 7s | — | — | Outer VM on host KVM (QEMU 10.0.13) |
-| Boot to SSH / desktop (x64 TCG) | 15s | **39s** (nested TCG) | **2.6×** | Inner VM under QEMU 7.2 single-thread TCG inside outer KVM VM |
+| Stage / Workload | Outside VM (Native Linux, 32 threads) | Inside VM `v0.1.3` (16 vCPUs KVM) | Inside VM `v0.1.4` (16 vCPUs KVM) | `v0.1.4` vs `v0.1.3` | Notes |
+|---|---:|---:|---:|---:|---|
+| `jiri update` checkout (`-j=6`, 41 GiB, 127 CIPD pkgs) | 37m 18s | **37m 02s** (2,222s) | **37m 11s** (2,231s) | ~1.00× | Network-bound; Fxfs unzip peaked at 300–447 MB/s |
+| `git am` (15 → 23 patches) | ~4s | **4s** | **5s** | ~1.0× | Instantaneous |
+| `rootfs/build-rootfs.sh` (`mmdebstrap`, 786 MiB) | 1m 11s | **49s** | **50s** | ~1.0× | Runs in RAM-backed `/tmp` (`tmpfs`) + network-bound apt |
+| `fx set` (GN generation) | ~15–20s | **34s** | **34s** | 1.00× | Single-process GN on 16 vCPUs |
+| `fx build` (`workbench_eng.x64-release`, full cold build) | **32m 54s** | **~35h 43m** active wall time (`~65×`) | **~20h 29m** active wall time (`~37×`) | **1.74× faster (-15h 14m)** | See `v0.1.4` bottleneck analysis below |
+| Peak RAM during `fx build` | 37.0 GiB | **31.2 GiB** (`32,707,712 KiB`) | **29.2 GiB** (`30,642,608 KiB`) | -2.0 GiB | 0 B swap used in VM (47 GiB guest RAM) |
+| Peak disk usage (`/mnt/fuchsia`) | ~130 GiB | **135 GiB** | **136 GiB** | ~1.01× | 500 GiB `fxfs.qcow2` (27% used) |
+| Incremental `product_bundle_eng.x64` Bazel step | 21.3s | **77.2s** (`3.6×`) | **37.6s** (`1.8×`) | **2.06× faster** | `22,362` Bazel cache hits; Bazel elapsed time |
+| `export-qemu-zip.sh` (378 MiB zip) | 7s | **10s** | **11s** | ~1.0× | Sequential read/zip on Fxfs |
+| Boot to SSH / desktop (x64 KVM) | 7s | — | **4s** (SSH) | — | Outer VM on host KVM (QEMU 10.0.13) |
+| Boot to SSH / desktop (x64 TCG) | 15s | **39s** (nested TCG) | **38s** (nested TCG) | ~1.0× | Self-hosted inner VM under QEMU 7.2 single-thread TCG + Chocolate Doom verified |
 
-### Bottleneck Analysis: Why Full `fx build` Was ~65× Slower Inside the VM
+### `v0.1.3` Bottleneck Analysis: Why Full `fx build` Was ~65× Slower Inside the VM
 
-While network-bound, `tmpfs`, and sequential I/O workloads ran at **0.7×–1.4×** of native Linux speed, the full cold `fx build` was dominated by two specific Starnix/Zircon bottlenecks:
+While network-bound, `tmpfs`, and sequential I/O workloads ran at **0.7×–1.4×** of native Linux speed, the `v0.1.3` full cold `fx build` was dominated by two specific Starnix/Zircon bottlenecks:
 
 1. **Bazel `processwrapper-sandbox` metadata/symlink storms on Fxfs (`remotefs`)**
    - Fuchsia's build executes ~42,000 Bazel actions across multiple Bazel invocations (`10,748` host tools + `3,151` SDK/target + `8,583` platform + `22,312` product bundle).
@@ -118,8 +118,30 @@ While network-bound, `tmpfs`, and sequential I/O workloads ran at **0.7×–1.4�
    - Pausing all but 1–2 giant fat-LTO `rustc` processes immediately broke the contention: `lowpan_ot_driver`, `setui_service`, `iquery`, `run-test-suite`, and `libstarnix_core.rlib` each finished in **5–20 seconds**.
    - Restarting Ninja with **`fx build -j 6`** eliminated the contention completely and allowed the remaining build to run cleanly to completion with zero swap and steady ~10–15 GiB RAM usage.
 
+---
+
+## 4. `v0.1.4` Optimization Patches & Empirical Results
+
+To address both bottlenecks with upstream-aligned changes, `v0.1.4` added four Fuchsia/Starnix/Zircon patches (`0020`–`0023`) and a Debian rootfs Bazel configuration:
+
+1. **Patch `0020` — Clean `RemoteSymlink` attributes on `create_symlink` (`src/starnix/kernel/core/fs/fuchsia/remote.rs`)**: Queries `NODE_INFO_ATTRIBUTES | ID` in `RemoteNode::create_symlink()` and initializes `BaseNode` clean, eliminating an extra `attr_get` FIDL round-trip on the first `lstat()` after `symlink()`.
+2. **Patch `0021` — `exclusive` `remotefs` mount option & `32768` `dirent_cache_size` (`remote.rs`, `gen_docker_container`, `container_config.shard.cml`)**: Adds an `exclusive` mount option for negative dentry (`ENOENT`) caching, enables it on `/mnt`, and raises the default container `dirent_cache_size` 16× from `2048` to `32768`.
+3. **Rootfs overlay `/etc/bazel.bazelrc` + `/etc/tmpfiles.d/bazel-sandbox.conf`**: Configures `build --sandbox_base=/tmp/bazel-sandbox` so ephemeral Bazel `processwrapper-sandbox` symlink trees live on RAM-backed `tmpfs` instead of Fxfs, plus `build --strategy=Assembly=local` so `ffx-product` repository writes run directly on `/mnt` (avoiding an `EIO` error when `ffx-product` writes product-bundle repositories into cross-device `tmpfs`).
+4. **Patch `0022` — Lock-free `/proc/<pid>/{stat,cmdline}` metadata (`src/starnix/kernel/core/mm/memory_manager.rs`, `procfs/pid_directory.rs`)**: Mirrors `stack_start`, `argv`/`environ` bounds, and mapping usage totals into atomics on `MemoryManager` and checks `cached_stats` before taking `mm.state.read()`.
+5. **Patch `0023` — Zircon x86 KVM `STEAL_TIME` and `PV_TLB_FLUSH` (`zircon/kernel/arch/x86/src/{registers,feature,pv,mmu}.rs`, `platform/pc/`)**: Enables per-CPU KVM steal time (`MSR 0x4b564d03`) and uses `KVM_FEATURE_PV_TLB_FLUSH` in `MmuPolicy::tlb_invalidate_impl()` to skip synchronous TLB shootdown IPIs on host-preempted vCPUs. Verified at boot via Zircon serial log (`hyp_pv_steal_time, hyp_pv_tlb_flush`).
+
+### What Improved in `v0.1.4` and What Remains
+
+- **Cold `fx build` cut by 15+ hours (`~35h 43m` → `~20h 29m`, `1.74×` faster)** and **incremental `product_bundle_eng.x64` Bazel step cut in half (`77.2s` → `37.6s`, `2.06×` faster)**:
+  - During the first Bazel host-tools invocation (`11,994` actions), individual C++ `processwrapper-sandbox` actions dropped from **60–250s** in `v0.1.3` to **5–15s** with 15–16 actions running concurrently.
+  - During the later platform (`8,583` actions) and product-bundle (`22,312` actions) invocations, individual actions still took **35–90s** because cross-filesystem output moves (`/tmp/bazel-sandbox` → `/mnt`) fall back from `rename(2)` (`EXDEV`) to file copies and deep input target resolution still traverses `/mnt` (`remotefs`).
+- **Fat-LTO `rustc` wave at `-j 16` (`[25,884 / 41,276]`)**:
+  - Patch `0023` (`PV_TLB_FLUSH`) reduced host QEMU `sy` burn from **10.4 cores** (`v0.1.3`) to **~6.9 cores** (`21.7%` of 32 host threads) and Patch `0022` kept `/proc` fast while `cached_stats` was warm.
+  - However, because the 32-thread host was 60% idle, all 16 guest vCPUs remained *running* rather than host-preempted (`KVM_VCPU_PREEMPTED == 0`), so 16 simultaneous `-Clto=fat` `rustc` processes still contended on active-vCPU `PV_IPI` shootdowns and `mm.state.write()` (`zx_vmar_unmap` + `private_anonymous.zero`). Capping concurrent `rustc` processes to 4 during that wave immediately broke the contention (12 fat-LTO targets finished in 15s), confirming that a full `-j 16` fix for un-overcommitted hosts requires reducing active-vCPU shootdowns and `mm.state.write()` hold time during `unmap`.
+
 ### Practical Recommendations for Building Inside `debian-on-fuchsia`
 
 - Resize `fxfs.qcow2` to at least **250–500 GiB** (`qemu-img resize fxfs.qcow2 500G`) and build under `/mnt`.
 - Allocate at least **32–48 GiB** of guest RAM (`MEM=49152`).
-- Cap Ninja concurrency (`fx build -j 4` or `-j 6`) to avoid fat-LTO VM lock contention across vCPUs.
+- Keep `/etc/bazel.bazelrc` (`--sandbox_base=/tmp/bazel-sandbox` + `--strategy=Assembly=local`, preinstalled in `v0.1.4+`).
+- Cap Ninja concurrency (`fx build -j 4` or `-j 6`) during fat-LTO Rust link waves to avoid active-vCPU VM/TLB contention across 16 vCPUs.

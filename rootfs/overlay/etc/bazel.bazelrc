@@ -1,0 +1,6 @@
+# Keep Bazel processwrapper-sandbox symlink trees on RAM-backed tmpfs
+# instead of remotefs (Fxfs) to avoid cross-process symlink/unlink storms.
+build --sandbox_base=/tmp/bazel-sandbox
+# ffx-product Assembly actions write large repositories/blobs directly; run
+# them without the cross-device /tmp sandbox to avoid EIO on tmpfs.
+build --strategy=Assembly=local

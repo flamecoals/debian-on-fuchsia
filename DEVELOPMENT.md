@@ -440,10 +440,14 @@ Applied in order with `git am` on top of fuchsia.git `2c695788c22`:
 | `0017` [starnix] Mount persistent /data/persist at /mnt in docker containers | Requests optional `data` storage at `/data` and mounts `/mnt:remotefs:/data/persist:nodev,relatime,nofail` in `gen_docker_container`, giving containers persistent, executable Fxfs storage that scales transparently when `fxfs.qcow2` is resized |
 | `0018` [starnix] Support execve on multi-threaded processes | Implements `ThreadGroup::dethread_for_exec()` and calls it from `CurrentTask::exec()` when `tasks_count() > 1` instead of returning `EINVAL`. Terminates sibling threads, rejects concurrent `add_task()`, and waits killably on `lifecycle_waiters` (`TaskRemoved`) before `finish_exec()`, unblocking multi-threaded Go binaries (`rules_go` `filterbuildid`) that call `execve(2)` |
 | `0019` [starnix] Return ENOTSUP for POSIX ACL xattrs | Returns `ENOTSUP` from `FsNode::check_xattr_access()` for `system.posix_acl_{access,default}` instead of requiring `CAP_SYS_ADMIN` or falling through to raw xattr storage. Fixes GNU `cp -p` failing with `EPERM` for non-root users on `remotefs` (Fxfs) and stripping file modes to `0700+`/`0600+` for root on `tmpfs` (breaking `mmdebstrap` `usrmerge` and `base-files`) |
+| `0020` [starnix] Populate RemoteSymlink attributes on create_symlink | Queries `NODE_INFO_ATTRIBUTES | ID` in `RemoteNode::create_symlink()` and initializes `BaseNode` clean, avoiding an extra `attr_get` FIDL round-trip on the first `lstat()` after `symlink()` |
+| `0021` [starnix] Support exclusive remotefs mount option and larger dirent cache | Adds an `exclusive` mount option to `remotefs` for negative dentry (`ENOENT`) caching, enables it on `/mnt` in `gen_docker_container`, and raises container `dirent_cache_size` from `2048` to `32768` |
+| `0022` [starnix] Avoid acquiring mm.state lock in /proc/<pid>/{stat,cmdline} | Mirrors `stack_start`, `argv`/`environ` bounds, and mapping usage totals into atomics on `MemoryManager` and checks `cached_stats` before `mm.state.read()`, preventing `/proc/<pid>/{stat,cmdline}` from stalling behind VMA writers |
+| `0023` [zircon][x86] Implement KVM STEAL_TIME and PV_TLB_FLUSH | Enables per-CPU KVM steal time (`MSR 0x4b564d03`) and uses `KVM_FEATURE_PV_TLB_FLUSH` in `MmuPolicy::tlb_invalidate_impl()` to skip synchronous TLB shootdown IPIs on host-preempted vCPUs |
 
 Patches `0001` to `0004` are based on earlier Fuchsia work, ported to the
 pinned revision; each commit message says what changed. `0005` to
-`0019` were written for this repo. Two earlier patches — counting threads in
+`0023` were written for this repo. Two earlier patches — counting threads in
 `/proc/<pid>/task`'s link count (former `0010`) and naming the `intel-hda` QEMU
 codec component `qemu-audio-codec` (former `0011`) — were fixed upstream and
 dropped.

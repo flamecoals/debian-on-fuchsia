@@ -1,0 +1,366 @@
+From 2a5272db89496e449bb7424e1d45fd74a18a3fb7 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Date: Sun, 13 Dec 2026 22:04:30 -0800
+Subject: [PATCH 23/23] [zircon][x86] Implement KVM STEAL_TIME and PV_TLB_FLUSH
+
+Enable per-CPU KVM steal time (MSR 0x4b564d03) when advertised by KVM
+and use KVM_FEATURE_PV_TLB_FLUSH in MmuPolicy::tlb_invalidate_impl() to
+mark preempted vCPUs with KVM_VCPU_FLUSH_TLB instead of sending
+synchronous shootdown IPIs and spinning on descheduled vCPUs.
+
+Change-Id: If5d56b9acf587804a9d6ed44f0b6b764f8ba3b41
+---
+ zircon/kernel/arch/x86/src/feature.rs   |  36 +++++++
+ zircon/kernel/arch/x86/src/mmu.rs       |  31 +++++-
+ zircon/kernel/arch/x86/src/pv.rs        | 134 +++++++++++++++++++++++-
+ zircon/kernel/arch/x86/src/registers.rs |   2 +
+ zircon/kernel/platform/pc/interrupts.rs |   4 +
+ zircon/kernel/platform/pc/platform.rs   |   3 +-
+ 6 files changed, 203 insertions(+), 7 deletions(-)
+
+diff --git a/zircon/kernel/arch/x86/src/feature.rs b/zircon/kernel/arch/x86/src/feature.rs
+index 3672cdc155d..f576aa2f953 100644
+--- a/zircon/kernel/arch/x86/src/feature.rs
++++ b/zircon/kernel/arch/x86/src/feature.rs
+@@ -186,6 +186,8 @@ static HYPERVISOR_HAS_PV_CLOCK: BootStatic<bool> = BootStatic::new(false);
+ 
+ static HYPERVISOR_HAS_PV_EOI: BootStatic<bool> = BootStatic::new(false);
+ static HYPERVISOR_HAS_PV_IPI: BootStatic<bool> = BootStatic::new(false);
++static HYPERVISOR_HAS_PV_STEAL_TIME: BootStatic<bool> = BootStatic::new(false);
++static HYPERVISOR_HAS_PV_TLB_FLUSH: BootStatic<bool> = BootStatic::new(false);
+ 
+ /// Atomically swapped from `false` to `true` on CPU 0 in `early_init_percpu()`, ensuring only the
+ /// boot CPU populates `CPUID*`, `X86_VENDOR`, `MODEL_INFO`, and `X86_HYPERVISOR` while secondary
+@@ -499,7 +501,9 @@ x86_cpuid_bit! {X86_FEATURE_TOPOLOGY_SINGLE_PROCESSOR, Topology, 0, 1}
+ x86_cpuid_bit! {X86_FEATURE_TOPOLOGY_LOGICAL_PROCESSOR, Topology, 0, 8}
+ x86_cpuid_bit! {X86_FEATURE_TOPOLOGY_CORE, Topology, 0, 9}
+ x86_cpuid_bit! {X86_FEATURE_KVM_PV_CLOCK, KvmFeatures, 0, 3}
++x86_cpuid_bit! {X86_FEATURE_KVM_STEAL_TIME, KvmFeatures, 0, 5}
+ x86_cpuid_bit! {X86_FEATURE_KVM_PV_EOI, KvmFeatures, 0, 6}
++x86_cpuid_bit! {X86_FEATURE_KVM_PV_TLB_FLUSH, KvmFeatures, 0, 9}
+ x86_cpuid_bit! {X86_FEATURE_KVM_PV_IPI, KvmFeatures, 0, 11}
+ x86_cpuid_bit! {X86_FEATURE_KVM_PV_CLOCK_STABLE, KvmFeatures, 0, 24}
+ x86_cpuid_bit! {X86_FEATURE_SVM, ExtModelFeatures, 2, 2}
+@@ -687,6 +691,20 @@ pub fn x86_hypervisor_has_pv_ipi() -> bool {
+     unsafe { HYPERVISOR_HAS_PV_IPI.get().read() }
+ }
+ 
++/// Returns whether the hypervisor supports KVM steal time.
++#[inline]
++pub fn x86_hypervisor_has_pv_steal_time() -> bool {
++    // SAFETY: Written once on CPU 0 in `early_init_percpu` before secondary CPUs start.
++    unsafe { HYPERVISOR_HAS_PV_STEAL_TIME.get().read() }
++}
++
++/// Returns whether the hypervisor supports KVM paravirtualized TLB flush.
++#[inline]
++pub fn x86_hypervisor_has_pv_tlb_flush() -> bool {
++    // SAFETY: Written once on CPU 0 in `early_init_percpu` before secondary CPUs start.
++    unsafe { HYPERVISOR_HAS_PV_TLB_FLUSH.get().read() }
++}
++
+ /// Returns whether the kernel is running under a hypervisor.
+ #[inline]
+ pub fn x86_has_hypervisor() -> bool {
+@@ -1039,6 +1057,12 @@ pub(super) unsafe fn early_init_percpu() {
+         HYPERVISOR_HAS_PV_IPI.get().write(
+             hypervisor == X86HypervisorList::Kvm && x86_feature_test(X86_FEATURE_KVM_PV_IPI),
+         );
++        let has_steal_time =
++            hypervisor == X86HypervisorList::Kvm && x86_feature_test(X86_FEATURE_KVM_STEAL_TIME);
++        HYPERVISOR_HAS_PV_STEAL_TIME.get().write(has_steal_time);
++        HYPERVISOR_HAS_PV_TLB_FLUSH
++            .get()
++            .write(has_steal_time && x86_feature_test(X86_FEATURE_KVM_PV_TLB_FLUSH));
+         G_X86_FEATURE_HAS_SMAP.get().write(x86_feature_test(X86_FEATURE_SMAP));
+         G_X86_FEATURE_FSGSBASE.get().write(x86_feature_test(X86_FEATURE_FSGSBASE));
+         G_X86_FEATURE_INVPCID.get().write(x86_feature_test(X86_FEATURE_INVPCID));
+@@ -1392,6 +1416,12 @@ pub(super) unsafe fn cpu_feature_late_init_percpu() {
+         let mut msr_access = RealMsrAccess;
+         super::pv::PvEoi::get().enable(&mut msr_access);
+     }
++
++    // Enable KVM steal time (used by paravirtual TLB flush to skip preempted vCPUs).
++    if x86_hypervisor_has_pv_steal_time() {
++        let mut msr_access = RealMsrAccess;
++        super::pv::PvStealTime::get().enable(&mut msr_access);
++    }
+ }
+ 
+ /// Prints the cache hierarchy reported by `CPUID`.
+@@ -1520,6 +1550,8 @@ pub(super) fn feature_debug() {
+         has_pv_clock,
+         has_pv_eoi,
+         has_pv_ipi,
++        has_pv_steal_time,
++        has_pv_tlb_flush,
+     ) = unsafe {
+         (
+             G_HAS_MELTDOWN.get().read(),
+@@ -1542,6 +1574,8 @@ pub(super) fn feature_debug() {
+             HYPERVISOR_HAS_PV_CLOCK.get().read(),
+             HYPERVISOR_HAS_PV_EOI.get().read(),
+             HYPERVISOR_HAS_PV_IPI.get().read(),
++            HYPERVISOR_HAS_PV_STEAL_TIME.get().read(),
++            HYPERVISOR_HAS_PV_TLB_FLUSH.get().read(),
+         )
+     };
+     print_property("meltdown", has_meltdown);
+@@ -1586,6 +1620,8 @@ pub(super) fn feature_debug() {
+     print_property("hyp_pv_clock", has_pv_clock);
+     print_property("hyp_pv_eoi", has_pv_eoi);
+     print_property("hyp_pv_ipi", has_pv_ipi);
++    print_property("hyp_pv_steal_time", has_pv_steal_time);
++    print_property("hyp_pv_tlb_flush", has_pv_tlb_flush);
+     kprintln!("\n");
+ }
+ 
+diff --git a/zircon/kernel/arch/x86/src/mmu.rs b/zircon/kernel/arch/x86/src/mmu.rs
+index 262d5ec132b..e49238faa6a 100644
+--- a/zircon/kernel/arch/x86/src/mmu.rs
++++ b/zircon/kernel/arch/x86/src/mmu.rs
+@@ -1119,10 +1119,33 @@ impl MmuPolicy {
+             // canonical by caller precondition).
+             unsafe { action.execute_local() };
+         };
+-        // SAFETY: `plan_shootdown`'s safety-usable invariant guarantees `plan.target` is
+-        // `MpIpiTarget::All` or `MpIpiTarget::Mask` (never `AllButLocal`), which do not require
+-        // interrupts to be disabled.
+-        unsafe { mp::sync_exec(plan.target, plan.mask, task) };
++        let (target, mask) = if feature::x86_hypervisor_has_pv_tlb_flush() {
++            let mut mask = match plan.target {
++                MpIpiTarget::All => mp::get_online_mask(),
++                MpIpiTarget::Mask => plan.mask & mp::get_online_mask(),
++                MpIpiTarget::AllButLocal => unreachable!(),
++            };
++            let curr_cpu_bit = cpu_num_to_mask(arch_curr_cpu_num());
++            let mut remote = mask & !curr_cpu_bit;
++            while remote != 0 {
++                let cpu = remote.trailing_zeros();
++                let bit = cpu_num_to_mask(cpu);
++                remote &= !bit;
++                if super::pv::PvStealTime::try_pv_flush_tlb(cpu as usize) {
++                    mask &= !bit;
++                }
++            }
++            if mask == 0 {
++                return;
++            }
++            (MpIpiTarget::Mask, mask)
++        } else {
++            (plan.target, plan.mask)
++        };
++
++        // SAFETY: `target` is `MpIpiTarget::All` or `MpIpiTarget::Mask` (never `AllButLocal`),
++        // which do not require interrupts to be disabled.
++        unsafe { mp::sync_exec(target, mask, task) };
+     }
+ }
+ 
+diff --git a/zircon/kernel/arch/x86/src/pv.rs b/zircon/kernel/arch/x86/src/pv.rs
+index 37dae71542b..526974de70b 100644
+--- a/zircon/kernel/arch/x86/src/pv.rs
++++ b/zircon/kernel/arch/x86/src/pv.rs
+@@ -11,11 +11,14 @@ use super::feature::{
+     X86_FEATURE_KVM_PV_CLOCK_STABLE, X86VendorList, x86_feature_test, x86_get_vendor,
+ };
+ use super::platform_access::MsrAccess;
+-use super::registers::{X86_MSR_KVM_PV_EOI_EN, X86_MSR_KVM_PV_EOI_EN_ENABLE};
++use super::registers::{
++    X86_MSR_KVM_PV_EOI_EN, X86_MSR_KVM_PV_EOI_EN_ENABLE, X86_MSR_KVM_STEAL_TIME,
++    X86_MSR_KVM_STEAL_TIME_ENABLE,
++};
+ use crate::arch_rs as arch;
+ use crate::vm::{page_state, physmap, pmm, vm};
+ use core::ptr;
+-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
++use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+ use kprint::kprintln;
+ use lazy_init::LazyInit;
+ use zx_status::Status;
+@@ -246,6 +249,133 @@ impl Drop for PvEoi {
+     }
+ }
+ 
++const KVM_VCPU_PREEMPTED: u8 = 1 << 0;
++const KVM_VCPU_FLUSH_TLB: u8 = 1 << 1;
++
++/// Structure for KVM paravirtual steal time (`MSR_KVM_STEAL_TIME`).
++///
++/// Must be 64-byte aligned and 64 bytes in size per the KVM MSR ABI so it never straddles a page
++/// boundary.
++#[repr(C, align(64))]
++pub struct KvmStealTime {
++    pub steal: AtomicU64,
++    pub version: AtomicU32,
++    pub flags: AtomicU32,
++    pub preempted: AtomicU8,
++    pub u8_pad: [u8; 3],
++    pub pad: [u32; 11],
++}
++
++zr::static_assert!(core::mem::size_of::<KvmStealTime>() == 64);
++zr::static_assert!(core::mem::align_of::<KvmStealTime>() == 64);
++
++impl KvmStealTime {
++    const fn new() -> Self {
++        Self {
++            steal: AtomicU64::new(0),
++            version: AtomicU32::new(0),
++            flags: AtomicU32::new(0),
++            preempted: AtomicU8::new(0),
++            u8_pad: [0; 3],
++            pad: [0; 11],
++        }
++    }
++}
++
++static PV_STEAL_TIME: [PvStealTime; SMP_MAX_CPUS] = [const { PvStealTime::new() }; SMP_MAX_CPUS];
++
++/// Per-CPU KVM steal-time state used to detect preempted vCPUs and request paravirtualized TLB
++/// flushes on vCPU re-entry (`KVM_FEATURE_PV_TLB_FLUSH`).
++pub struct PvStealTime {
++    state: KvmStealTime,
++    state_paddr: AtomicUsize,
++    enabled: AtomicBool,
++}
++
++impl PvStealTime {
++    pub const fn new() -> Self {
++        Self {
++            state: KvmStealTime::new(),
++            state_paddr: AtomicUsize::new(0),
++            enabled: AtomicBool::new(false),
++        }
++    }
++
++    /// Initialize all PvStealTime instances prior to bringing secondary CPUs online.
++    pub fn init_all() {
++        for pv in &PV_STEAL_TIME {
++            pv.init();
++        }
++    }
++
++    fn init(&self) {
++        debug_assert!(!arch::blocking_disallowed());
++        debug_assert!(!self.enabled.load(Ordering::Relaxed));
++        debug_assert!(self.state_paddr.load(Ordering::Relaxed) == 0);
++
++        let va = (&self.state as *const KvmStealTime).cast::<core::ffi::c_void>();
++        let paddr = vm::vaddr_to_paddr(va).0;
++        debug_assert!(paddr != 0);
++        debug_assert!(paddr.is_multiple_of(64));
++
++        self.state_paddr.store(paddr, Ordering::Relaxed);
++    }
++
++    #[coverage(off)]
++    pub fn get() -> &'static Self {
++        let cpu = arch::curr_cpu_num() as usize;
++        debug_assert!(cpu < SMP_MAX_CPUS);
++        &PV_STEAL_TIME[cpu]
++    }
++
++    pub fn enable<M: MsrAccess + ?Sized>(&self, msr: &mut M) {
++        debug_assert!(!self.enabled.load(Ordering::Relaxed));
++        let paddr = self.state_paddr.load(Ordering::Relaxed);
++        debug_assert!(paddr != 0);
++
++        msr.write_msr(X86_MSR_KVM_STEAL_TIME, (paddr as u64) | X86_MSR_KVM_STEAL_TIME_ENABLE);
++        self.enabled.store(true, Ordering::Release);
++    }
++
++    pub fn disable<M: MsrAccess + ?Sized>(&self, msr: &mut M) {
++        self.enabled.store(false, Ordering::Release);
++        msr.write_msr(X86_MSR_KVM_STEAL_TIME, 0);
++    }
++
++    /// If `cpu` is currently preempted by KVM, atomically sets `KVM_VCPU_FLUSH_TLB` so KVM will
++    /// flush its TLB before re-entering guest mode, and returns `true` (caller may omit `cpu` from
++    /// synchronous TLB shootdown IPIs).
++    #[coverage(off)]
++    pub fn try_pv_flush_tlb(cpu: usize) -> bool {
++        if cpu >= SMP_MAX_CPUS {
++            return false;
++        }
++        let pv = &PV_STEAL_TIME[cpu];
++        if !pv.enabled.load(Ordering::Acquire) {
++            return false;
++        }
++        let state = pv.state.preempted.load(Ordering::Acquire);
++        if (state & KVM_VCPU_PREEMPTED) == 0 {
++            return false;
++        }
++        if (state & KVM_VCPU_FLUSH_TLB) != 0 {
++            return true;
++        }
++        match pv.state.preempted.compare_exchange(
++            state,
++            state | KVM_VCPU_FLUSH_TLB,
++            Ordering::AcqRel,
++            Ordering::Acquire,
++        ) {
++            Ok(_) => true,
++            Err(cur) => {
++                (cur & (KVM_VCPU_PREEMPTED | KVM_VCPU_FLUSH_TLB))
++                    == (KVM_VCPU_PREEMPTED | KVM_VCPU_FLUSH_TLB)
++            }
++        }
++    }
++}
++
+ /// Initialize the para-virtualized clock.
+ ///
+ /// This function should only be called by CPU 0.
+diff --git a/zircon/kernel/arch/x86/src/registers.rs b/zircon/kernel/arch/x86/src/registers.rs
+index a48272ce6e3..337765c8e0c 100644
+--- a/zircon/kernel/arch/x86/src/registers.rs
++++ b/zircon/kernel/arch/x86/src/registers.rs
+@@ -189,6 +189,8 @@ pub const X86_MSR_AMD_TOP_MEM: u32 = 0xc001001a; /* AMD Top of Memory */
+ pub const X86_MSR_AMD_TOP_MEM2: u32 = 0xc001001d; /* AMD Top of Memory 2 */
+ 
+ // KVM MSRs
++pub const X86_MSR_KVM_STEAL_TIME: u32 = 0x4b564d03; /* Enable paravirtual steal time */
++pub const X86_MSR_KVM_STEAL_TIME_ENABLE: u64 = 1 << 0;
+ pub const X86_MSR_KVM_PV_EOI_EN: u32 = 0x4b564d04; /* Enable paravirtual fast APIC EOI */
+ pub const X86_MSR_KVM_PV_EOI_EN_ENABLE: u64 = 1 << 0;
+ 
+diff --git a/zircon/kernel/platform/pc/interrupts.rs b/zircon/kernel/platform/pc/interrupts.rs
+index 5e0875b6104..49847d3569a 100644
+--- a/zircon/kernel/platform/pc/interrupts.rs
++++ b/zircon/kernel/platform/pc/interrupts.rs
+@@ -380,6 +380,10 @@ pub extern "C" fn shutdown_interrupts_curr_cpu() {
+         let mut msr_access = crate::arch_rs::x86::platform_access::RealMsrAccess {};
+         crate::arch_rs::x86::pv::PvEoi::get().disable(&mut msr_access);
+     }
++    if crate::arch_rs::x86::feature::x86_hypervisor_has_pv_steal_time() {
++        let mut msr_access = crate::arch_rs::x86::platform_access::RealMsrAccess {};
++        crate::arch_rs::x86::pv::PvStealTime::get().disable(&mut msr_access);
++    }
+ 
+     // TODO(maniscalco): Walk interrupt redirection entries and make sure nothing targets this CPU.
+ }
+diff --git a/zircon/kernel/platform/pc/platform.rs b/zircon/kernel/platform/pc/platform.rs
+index d2ae5006cff..53d4c75bee6 100644
+--- a/zircon/kernel/platform/pc/platform.rs
++++ b/zircon/kernel/platform/pc/platform.rs
+@@ -8,7 +8,7 @@
+ // https://opensource.org/licenses/MIT
+ 
+ use crate::arch_rs::x86::lapic::{apic_bsp_id, apic_local_id};
+-use crate::arch_rs::x86::pv::PvEoi;
++use crate::arch_rs::x86::pv::{PvEoi, PvStealTime};
+ use crate::arch_rs::x86::smp::{x86_bringup_aps, x86_init_smp};
+ use crate::kernel::cpu_distance_map::CpuDistanceMap;
+ use crate::kernel::mp::SMP_MAX_CPUS;
+@@ -493,6 +493,7 @@ pub unsafe fn platform_init() {
+ 
+     // Initialize all PvEoi instances and SMBIOS information prior to starting secondary CPUs.
+     PvEoi::init_all();
++    PvStealTime::init_all();
+ 
+     // SAFETY: Caller guarantees `platform_init` runs once on the boot CPU before starting
+     // secondary CPUs and before `end_handoff`.
+-- 
+2.47.3
+

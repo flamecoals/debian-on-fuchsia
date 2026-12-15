@@ -1,0 +1,350 @@
+From 75ab07a02becd0f3db491d3e2c65302488104096 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Date: Sun, 13 Dec 2026 22:04:29 -0800
+Subject: [PATCH 22/23] [starnix] Avoid acquiring mm.state lock in
+ /proc/<pid>/{stat,cmdline}
+
+Mirror stack_start, argv/environ bounds, and mapping usage totals into
+atomics on MemoryManager (following vdso_base) and check cached_stats
+before acquiring mm.state.read() in MemoryManager::get_stats(). This
+prevents /proc/<pid>/{stat,cmdline} from stalling behind heavy
+mmap/munmap writer queues.
+
+Change-Id: Idb621ad915ac02b2b1f6a8aa8de93a3d56c1a456
+---
+ src/starnix/kernel/core/mm/memory_manager.rs | 135 ++++++++++++++++++-
+ src/starnix/kernel/core/task/loader.rs       |   7 +
+ src/starnix/kernel/core/task/task.rs         |   4 +-
+ src/starnix/modules/procfs/pid_directory.rs  |  41 +++---
+ 4 files changed, 160 insertions(+), 27 deletions(-)
+
+diff --git a/src/starnix/kernel/core/mm/memory_manager.rs b/src/starnix/kernel/core/mm/memory_manager.rs
+index 5af8bb540ce..e824e8c3286 100644
+--- a/src/starnix/kernel/core/mm/memory_manager.rs
++++ b/src/starnix/kernel/core/mm/memory_manager.rs
+@@ -270,11 +270,39 @@ impl MembarrierRegistrations {
+     }
+ }
+ 
++#[derive(Debug, Default)]
++struct AtomicMappingUsage {
++    total_usage: AtomicUsize,
++    stack_usage: AtomicUsize,
++    locked_usage: AtomicUsize,
++}
++
++impl AtomicMappingUsage {
++    #[inline]
++    fn store(&self, total: usize, stack: usize, locked: usize) {
++        self.total_usage.store(total, Ordering::Relaxed);
++        self.stack_usage.store(stack, Ordering::Relaxed);
++        self.locked_usage.store(locked, Ordering::Relaxed);
++    }
++
++    #[inline]
++    fn load(&self) -> (usize, usize, usize) {
++        (
++            self.total_usage.load(Ordering::Relaxed),
++            self.stack_usage.load(Ordering::Relaxed),
++            self.locked_usage.load(Ordering::Relaxed),
++        )
++    }
++}
++
+ #[derive(Default)]
+ pub(super) struct Mappings {
+     /// The mappings record which object backs each address.
+     map: RangeMap<UserAddress, Mapping>,
+ 
++    /// Lock-free mirror of `(total_usage, stack_usage, locked_usage)` shared with `MemoryManager`.
++    atomic_usage: Arc<AtomicMappingUsage>,
++
+     /// Generation counter for mappings. Incremented on any modification to `mappings`.
+     ///
+     /// This is used to detect stale mappings in `handle_page_fault`.
+@@ -348,6 +376,7 @@ impl Mappings {
+         let added_locked_len = if is_locked { range_len } else { 0 };
+         self.locked_usage =
+             self.locked_usage.saturating_add(added_locked_len).saturating_sub(removed_locked_len);
++        self.atomic_usage.store(self.total_usage, self.stack_usage, self.locked_usage);
+         removed
+     }
+ 
+@@ -358,6 +387,7 @@ impl Mappings {
+         self.total_usage = self.total_usage.saturating_sub(removed_len);
+         self.stack_usage = self.stack_usage.saturating_sub(removed_stack_len);
+         self.locked_usage = self.locked_usage.saturating_sub(removed_locked_len);
++        self.atomic_usage.store(self.total_usage, self.stack_usage, self.locked_usage);
+         removed
+     }
+ 
+@@ -383,6 +413,7 @@ impl Mappings {
+             if is_locked {
+                 self.locked_usage = self.locked_usage.saturating_add(range_len);
+             }
++            self.atomic_usage.store(self.total_usage, self.stack_usage, self.locked_usage);
+             true
+         } else {
+             false
+@@ -5366,6 +5397,16 @@ pub struct MemoryManager {
+     /// state lock while other threads map or unmap memory.
+     vdso_base: AtomicCell<UserAddress>,
+ 
++    /// Lock-free mirrors of process stack/argv/environ bounds for `/proc/<pid>/{stat,cmdline}`.
++    stack_start: AtomicCell<UserAddress>,
++    argv_start: AtomicCell<UserAddress>,
++    argv_end: AtomicCell<UserAddress>,
++    environ_start: AtomicCell<UserAddress>,
++    environ_end: AtomicCell<UserAddress>,
++
++    /// Lock-free mirror of `state.mappings.{total,stack,locked}_usage`.
++    atomic_usage: Arc<AtomicMappingUsage>,
++
+     /// Maximum valid user address for this vmar.
+     pub maximum_valid_user_address: UserAddress,
+ 
+@@ -5660,6 +5701,8 @@ impl MemoryManager {
+             .checked_sub(MAX_STACK_SIZE + generate_random_offset_for_aslr())
+             .ok_or_else(|| errno!(EINVAL))?;
+ 
++        let mappings = Mappings::new(has_lazy_mappings);
++        let atomic_usage = Arc::clone(&mappings.atomic_usage);
+         Ok(Arc::new(MemoryManager {
+             base_addr: UserAddress::from_ptr(user_vmar_info.base),
+             mapping_context: MappingContext {
+@@ -5668,7 +5711,7 @@ impl MemoryManager {
+                 private_anonymous: PrivateAnonymousMemoryManager::new(backing_size),
+             },
+             state: MemoryManagerState {
+-                mappings: Mappings::new(has_lazy_mappings),
++                mappings,
+                 userfaultfds: Default::default(),
+                 shadow_mappings_for_mlock: Default::default(),
+                 forkable_state: MemoryManagerForkableState {
+@@ -5681,6 +5724,12 @@ impl MemoryManager {
+             .into(),
+             dumpable: AtomicCell::new(DumpPolicy::User),
+             vdso_base: AtomicCell::new(UserAddress::default()),
++            stack_start: AtomicCell::new(UserAddress::default()),
++            argv_start: AtomicCell::new(UserAddress::default()),
++            argv_end: AtomicCell::new(UserAddress::default()),
++            environ_start: AtomicCell::new(UserAddress::default()),
++            environ_end: AtomicCell::new(UserAddress::default()),
++            atomic_usage,
+             maximum_valid_user_address: UserAddress::from_ptr(
+                 user_vmar_info.base + user_vmar_info.len,
+             ),
+@@ -6059,12 +6108,24 @@ impl MemoryManager {
+             )
+         };
+ 
++        let atomic_usage = Arc::clone(&target_state.mappings.atomic_usage);
++        atomic_usage.store(
++            target_state.mappings.total_usage,
++            target_state.mappings.stack_usage,
++            target_state.mappings.locked_usage,
++        );
+         let target = Arc::new(MemoryManager {
+             base_addr: UserAddress::from_ptr(user_vmar_info.base),
+             mapping_context: MappingContext { user_vmar, user_vmar_info, private_anonymous },
+             state: target_state.into(),
+             dumpable: AtomicCell::new(dumpable),
+             vdso_base: AtomicCell::new(source_mm.vdso_base.load()),
++            stack_start: AtomicCell::new(source_mm.stack_start.load()),
++            argv_start: AtomicCell::new(source_mm.argv_start.load()),
++            argv_end: AtomicCell::new(source_mm.argv_end.load()),
++            environ_start: AtomicCell::new(source_mm.environ_start.load()),
++            environ_end: AtomicCell::new(source_mm.environ_end.load()),
++            atomic_usage,
+             maximum_valid_user_address: UserAddress::from_ptr(
+                 user_vmar_info.base + user_vmar_info.len,
+             ),
+@@ -6204,6 +6265,38 @@ impl MemoryManager {
+         self.vdso_base.store(vdso_base);
+     }
+ 
++    pub fn stack_start(&self) -> UserAddress {
++        self.stack_start.load()
++    }
++
++    pub fn argv_range(&self) -> (UserAddress, UserAddress) {
++        (self.argv_start.load(), self.argv_end.load())
++    }
++
++    pub fn environ_range(&self) -> (UserAddress, UserAddress) {
++        (self.environ_start.load(), self.environ_end.load())
++    }
++
++    pub fn set_stack_and_argv_bounds(
++        &self,
++        stack_start: UserAddress,
++        argv_start: UserAddress,
++        argv_end: UserAddress,
++        environ_start: UserAddress,
++        environ_end: UserAddress,
++    ) {
++        self.stack_start.store(stack_start);
++        self.argv_start.store(argv_start);
++        self.argv_end.store(argv_end);
++        self.environ_start.store(environ_start);
++        self.environ_end.store(environ_end);
++    }
++
++    pub fn set_argv_range(&self, argv_start: UserAddress, argv_end: UserAddress) {
++        self.argv_start.store(argv_start);
++        self.argv_end.store(argv_end);
++    }
++
+     #[track_caller]
+     pub fn get_errno_for_map_err(status: zx::Status) -> Errno {
+         match status {
+@@ -7172,6 +7265,43 @@ impl MemoryManager {
+         (vsize, vm_rss)
+     }
+ 
++    pub fn get_stat_vsize_and_rss_lockless(&self) -> (usize, usize) {
++        let (vsize, _, _) = self.atomic_usage.load();
++        let page_size = *PAGE_SIZE as usize;
++        let vm_rss =
++            self.cached_stats.lock().map_or(page_size, |(_, stats)| stats.vm_rss).min(vsize);
++        (vsize, vm_rss)
++    }
++
++    fn try_get_cached_stats_lockless(
++        &self,
++        current_task: &CurrentTask,
++        cache_mode: StatsCacheMode,
++    ) -> Option<MemoryStats> {
++        let is_self_read =
++            current_task.mm().map_or(false, |mm| std::ptr::eq(Arc::as_ptr(&mm), self));
++        let cache_ttl = match (cache_mode, is_self_read) {
++            (StatsCacheMode::BypassForSelf, true) => None,
++            (StatsCacheMode::AllowStaleForOthers, false) => Some(OTHER_READER_STATS_CACHE_TTL),
++            _ => Some(STATS_CACHE_TTL),
++        }?;
++        let now = zx::MonotonicInstant::get();
++        let (total_usage, stack_usage, locked_usage) = self.atomic_usage.load();
++        let cached = self.cached_stats.lock();
++        if let Some((timestamp, mut stats)) = *cached {
++            if now - timestamp < cache_ttl
++                && stats.vm_rss <= total_usage
++                && stats.rss_locked <= locked_usage
++            {
++                stats.vm_size = total_usage;
++                stats.vm_stack = stack_usage;
++                stats.vm_lck = locked_usage;
++                return Some(stats);
++            }
++        }
++        None
++    }
++
+     /// Returns memory statistics for this address space.
+     ///
+     /// Computing resident stats requires an expensive Zircon `ZX_INFO_VMAR_MAPS` walk, so results
+@@ -7197,6 +7327,9 @@ impl MemoryManager {
+     /// best-effort if the mappings change during the walk. They are clamped so that
+     /// `vm_rss <= vm_size` still holds.
+     pub fn get_stats(&self, current_task: &CurrentTask, cache_mode: StatsCacheMode) -> MemoryStats {
++        if let Some(stats) = self.try_get_cached_stats_lockless(current_task, cache_mode) {
++            return stats;
++        }
+         self.get_stats_locked(current_task, self.state.read(), cache_mode)
+     }
+ 
+diff --git a/src/starnix/kernel/core/task/loader.rs b/src/starnix/kernel/core/task/loader.rs
+index db7df9460a1..8d2f1619bb9 100644
+--- a/src/starnix/kernel/core/task/loader.rs
++++ b/src/starnix/kernel/core/task/loader.rs
+@@ -800,6 +800,13 @@ pub fn load_executable(
+     mm_state.argv_end = stack.argv_end;
+     mm_state.environ_start = stack.environ_start;
+     mm_state.environ_end = stack.environ_end;
++    mm.set_stack_and_argv_bounds(
++        stack.stack_pointer,
++        stack.argv_start,
++        stack.argv_end,
++        stack.environ_start,
++        stack.environ_end,
++    );
+ 
+     let ptr_size: usize = size_of::<*const u8>();
+     let envp = (stack.stack_pointer
+diff --git a/src/starnix/kernel/core/task/task.rs b/src/starnix/kernel/core/task/task.rs
+index e48c9ee3198..e1a4232a567 100644
+--- a/src/starnix/kernel/core/task/task.rs
++++ b/src/starnix/kernel/core/task/task.rs
+@@ -2238,8 +2238,10 @@ mod test {
+             {
+                 let mm = current_task.mm().expect("mm");
+                 let mut mm_state = mm.state.write();
++                let argv_end = (addr + argv0_bytes.len()).expect("argv_end");
+                 mm_state.argv_start = addr;
+-                mm_state.argv_end = (addr + argv0_bytes.len()).expect("argv_end");
++                mm_state.argv_end = argv_end;
++                mm.set_argv_range(addr, argv_end);
+             }
+ 
+             // Updating the leader task's command name embeds argv[0] when the truncated name is a
+diff --git a/src/starnix/modules/procfs/pid_directory.rs b/src/starnix/modules/procfs/pid_directory.rs
+index da3dc4097db..f30dedf6f9a 100644
+--- a/src/starnix/modules/procfs/pid_directory.rs
++++ b/src/starnix/modules/procfs/pid_directory.rs
+@@ -1473,10 +1473,7 @@ impl DynamicFileSource for CmdlineFile {
+         let Ok(mm) = task.mm() else {
+             return Ok(());
+         };
+-        let (start, end) = {
+-            let mm_state = mm.state.read();
+-            (mm_state.argv_start, mm_state.argv_end)
+-        };
++        let (start, end) = mm.argv_range();
+         fill_buf_from_addr_range(&task, start, end, sink)
+     }
+ }
+@@ -1937,27 +1934,21 @@ impl DynamicFileSource for StatFile {
+ 
+         if let Ok(mm) = task.mm() {
+             let page_size = *PAGE_SIZE as usize;
+-            {
+-                let mm_state = mm.state.read();
+-                startstack = mm_state.stack_start.ptr();
+-                arg_start = mm_state.argv_start.ptr();
+-                arg_end = mm_state.argv_end.ptr();
+-                env_start = mm_state.environ_start.ptr();
+-                env_end = mm_state.environ_end.ptr();
+-                let (vm_size, vm_rss) = if should_skip_memory_stats(current_task) {
+-                    mm.get_stat_vsize_and_rss(&mm_state)
+-                } else {
+-                    // Releases `mm_state` before walking the Zircon mappings.
+-                    let mem_stats = mm.get_stats_locked(
+-                        current_task,
+-                        mm_state,
+-                        StatsCacheMode::AllowStaleForOthers,
+-                    );
+-                    (mem_stats.vm_size, mem_stats.vm_rss)
+-                };
+-                vsize = vm_size;
+-                rss = vm_rss / page_size;
+-            }
++            startstack = mm.stack_start().ptr();
++            let (argv_s, argv_e) = mm.argv_range();
++            arg_start = argv_s.ptr();
++            arg_end = argv_e.ptr();
++            let (env_s, env_e) = mm.environ_range();
++            env_start = env_s.ptr();
++            env_end = env_e.ptr();
++            let (vm_size, vm_rss) = if should_skip_memory_stats(current_task) {
++                mm.get_stat_vsize_and_rss_lockless()
++            } else {
++                let mem_stats = mm.get_stats(current_task, StatsCacheMode::AllowStaleForOthers);
++                (mem_stats.vm_size, mem_stats.vm_rss)
++            };
++            vsize = vm_size;
++            rss = vm_rss / page_size;
+             rsslim = task.thread_group().limits.lock().get(Resource::RSS).rlim_max;
+         }
+ 
+-- 
+2.47.3
+
