@@ -1,6 +1,7 @@
-# Keep Bazel processwrapper-sandbox symlink trees on RAM-backed tmpfs
-# instead of remotefs (Fxfs) to avoid cross-process symlink/unlink storms.
-build --sandbox_base=/tmp/bazel-sandbox
-# ffx-product Assembly actions write large repositories/blobs directly; run
-# them without the cross-device /tmp sandbox to avoid EIO on tmpfs.
-build --strategy=Assembly=local
+# Avoid Bazel's per-action processwrapper-sandbox symlink-forest creation on
+# fxfs/Starnix (which triggers O(inputs) symlink/unlink storms per action).
+# FuchsiaBoardConfiguration invokes `assembly_config generate board`, which
+# rejects directory symlinks from `gn_targets+` in the local execroot, so keep
+# that single action sandboxed.
+build --spawn_strategy=local
+build --strategy=FuchsiaBoardConfiguration=sandboxed

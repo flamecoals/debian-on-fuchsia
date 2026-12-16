@@ -442,12 +442,11 @@ Applied in order with `git am` on top of fuchsia.git `2c695788c22`:
 | `0019` [starnix] Return ENOTSUP for POSIX ACL xattrs | Returns `ENOTSUP` from `FsNode::check_xattr_access()` for `system.posix_acl_{access,default}` instead of requiring `CAP_SYS_ADMIN` or falling through to raw xattr storage. Fixes GNU `cp -p` failing with `EPERM` for non-root users on `remotefs` (Fxfs) and stripping file modes to `0700+`/`0600+` for root on `tmpfs` (breaking `mmdebstrap` `usrmerge` and `base-files`) |
 | `0020` [starnix] Populate RemoteSymlink attributes on create_symlink | Queries `NODE_INFO_ATTRIBUTES | ID` in `RemoteNode::create_symlink()` and initializes `BaseNode` clean, avoiding an extra `attr_get` FIDL round-trip on the first `lstat()` after `symlink()` |
 | `0021` [starnix] Support exclusive remotefs mount option and larger dirent cache | Adds an `exclusive` mount option to `remotefs` for negative dentry (`ENOENT`) caching, enables it on `/mnt` in `gen_docker_container`, and raises container `dirent_cache_size` from `2048` to `32768` |
-| `0022` [starnix] Avoid acquiring mm.state lock in /proc/<pid>/{stat,cmdline} | Mirrors `stack_start`, `argv`/`environ` bounds, and mapping usage totals into atomics on `MemoryManager` and checks `cached_stats` before `mm.state.read()`, preventing `/proc/<pid>/{stat,cmdline}` from stalling behind VMA writers |
-| `0023` [zircon][x86] Implement KVM STEAL_TIME and PV_TLB_FLUSH | Enables per-CPU KVM steal time (`MSR 0x4b564d03`) and uses `KVM_FEATURE_PV_TLB_FLUSH` in `MmuPolicy::tlb_invalidate_impl()` to skip synchronous TLB shootdown IPIs on host-preempted vCPUs |
+| `0022` [build] Cap local release rustc_binary concurrency by CPU and RAM | Caps `build/toolchain/get_concurrent_jobs.py`'s `highmem` pool by `max(1, cpu_cap // 4)` in addition to RAM (`highmem = 4` on 16 vCPUs) and assigns local release `rustc_binary` targets to `//build/config:highmem` so Ninja does not oversubscribe fat-LTO links |
 
 Patches `0001` to `0004` are based on earlier Fuchsia work, ported to the
 pinned revision; each commit message says what changed. `0005` to
-`0023` were written for this repo. Two earlier patches — counting threads in
+`0022` were written for this repo. Two earlier patches — counting threads in
 `/proc/<pid>/task`'s link count (former `0010`) and naming the `intel-hda` QEMU
 codec component `qemu-audio-codec` (former `0011`) — were fixed upstream and
 dropped.

@@ -84,23 +84,23 @@ After building `workbench_eng.x64` from scratch inside the VM and exporting `/mn
 
 ---
 
-## 3. Performance Comparison: Inside VM (`v0.1.3` & `v0.1.4`) vs Outside VM
+## 3. Performance Comparison: Inside VM (`v0.1.3`, `v0.1.4` & `v0.1.5`) vs Outside VM
 
 All measurements were taken on the same host (`ashbot`, Ryzen 9 9950X, 32 threads, 60.5 GiB RAM, NVMe) with the same outer VM sizing (`MEM=49152`, `SMP=16` KVM, `500G` `fxfs.qcow2` at `/mnt`).
 
-| Stage / Workload | Outside VM (Native Linux, 32 threads) | Inside VM `v0.1.3` (16 vCPUs KVM) | Inside VM `v0.1.4` (16 vCPUs KVM) | `v0.1.4` vs `v0.1.3` | Notes |
-|---|---:|---:|---:|---:|---|
-| `jiri update` checkout (`-j=6`, 41 GiB, 127 CIPD pkgs) | 37m 18s | **37m 02s** (2,222s) | **37m 11s** (2,231s) | ~1.00× | Network-bound; Fxfs unzip peaked at 300–447 MB/s |
-| `git am` (15 → 23 patches) | ~4s | **4s** | **5s** | ~1.0× | Instantaneous |
-| `rootfs/build-rootfs.sh` (`mmdebstrap`, 786 MiB) | 1m 11s | **49s** | **50s** | ~1.0× | Runs in RAM-backed `/tmp` (`tmpfs`) + network-bound apt |
-| `fx set` (GN generation) | ~15–20s | **34s** | **34s** | 1.00× | Single-process GN on 16 vCPUs |
-| `fx build` (`workbench_eng.x64-release`, full cold build) | **32m 54s** | **~35h 43m** active wall time (`~65×`) | **~20h 29m** active wall time (`~37×`) | **1.74× faster (-15h 14m)** | See `v0.1.4` bottleneck analysis below |
-| Peak RAM during `fx build` | 37.0 GiB | **31.2 GiB** (`32,707,712 KiB`) | **29.2 GiB** (`30,642,608 KiB`) | -2.0 GiB | 0 B swap used in VM (47 GiB guest RAM) |
-| Peak disk usage (`/mnt/fuchsia`) | ~130 GiB | **135 GiB** | **136 GiB** | ~1.01× | 500 GiB `fxfs.qcow2` (27% used) |
-| Incremental `product_bundle_eng.x64` Bazel step | 21.3s | **77.2s** (`3.6×`) | **37.6s** (`1.8×`) | **2.06× faster** | `22,362` Bazel cache hits; Bazel elapsed time |
-| `export-qemu-zip.sh` (378 MiB zip) | 7s | **10s** | **11s** | ~1.0× | Sequential read/zip on Fxfs |
-| Boot to SSH / desktop (x64 KVM) | 7s | — | **4s** (SSH) | — | Outer VM on host KVM (QEMU 10.0.13) |
-| Boot to SSH / desktop (x64 TCG) | 15s | **39s** (nested TCG) | **38s** (nested TCG) | ~1.0× | Self-hosted inner VM under QEMU 7.2 single-thread TCG + Chocolate Doom verified |
+| Stage / Workload | Outside VM (Native Linux, 32 threads) | Inside VM `v0.1.3` (16 vCPUs KVM) | Inside VM `v0.1.4` (16 vCPUs KVM) | Inside VM `v0.1.5` (16 vCPUs KVM) | `v0.1.5` vs `v0.1.3` | Notes |
+|---|---:|---:|---:|---:|---:|---|
+| `jiri update` checkout (`-j=6`, 41 GiB, 127 CIPD pkgs) | 37m 18s | **37m 02s** (2,222s) | **37m 11s** (2,231s) | **37m 10s** (2,230s) | ~1.00× | Network-bound; Fxfs unzip peaked at 300–447 MB/s |
+| `git am` (15 → 23 → 22 patches) | ~4s | **4s** | **5s** | **5s** | ~1.0× | Instantaneous |
+| `rootfs/build-rootfs.sh` (`mmdebstrap`, 786 MiB) | 1m 11s | **49s** | **50s** | **50s** | ~1.0× | Runs in RAM-backed `/tmp` (`tmpfs`) + network-bound apt |
+| `fx set` (GN generation) | ~15–20s | **34s** | **34s** | **31s** | 1.10× | Single-process GN on 16 vCPUs |
+| `fx build` (`workbench_eng.x64-release`, full cold build) | **32m 54s** | **~35h 43m** active wall time (`~65×`) | **~20h 29m** active wall time (`~37×`) | **28h 51m** cumulative (`~53×`) | **1.24× faster (-6h 52m)** | Zero manual `-j` throttling in `v0.1.5`; see `v0.1.5` analysis below |
+| Peak RAM during `fx build` | 37.0 GiB | **31.2 GiB** (`32,707,712 KiB`) | **29.2 GiB** (`30,642,608 KiB`) | **29.7 GiB** (`31,091,076 KiB`) | -1.5 GiB | 0 B swap used in VM (47 GiB guest RAM) |
+| Peak disk usage (`/mnt/fuchsia`) | ~130 GiB | **135 GiB** | **136 GiB** | **133 GiB** | ~0.99× | 500 GiB `fxfs.qcow2` (27% used) |
+| Incremental `product_bundle_eng.x64` Bazel step | 21.3s | **77.2s** (`3.6×`) | **37.6s** (`1.8×`) | **20.3s** (`0.95×`) | **3.80× faster** | Warm Bazel elapsed time (`5.55s` critical path; `78.9s` end-to-end `fx build`; `64.2s` on cold analysis after `--platforms` flip) |
+| `export-qemu-zip.sh` (378 MiB zip) | 7s | **10s** | **11s** | **10s** | ~1.0× | Sequential read/zip on Fxfs |
+| Boot to SSH / desktop (x64 KVM) | 7s | — | **4s** (SSH) | **4s** (SSH) | — | Outer VM on host KVM (QEMU 10.0.13) |
+| Boot to SSH / desktop (x64 TCG) | 15s | **39s** (nested TCG) | **38s** (nested TCG) | **43s** (nested TCG) | ~1.0× | Self-hosted inner VM under QEMU 7.2 single-thread TCG + Chocolate Doom verified |
 
 ### `v0.1.3` Bottleneck Analysis: Why Full `fx build` Was ~65× Slower Inside the VM
 
@@ -143,5 +143,24 @@ To address both bottlenecks with upstream-aligned changes, `v0.1.4` added four F
 
 - Resize `fxfs.qcow2` to at least **250–500 GiB** (`qemu-img resize fxfs.qcow2 500G`) and build under `/mnt`.
 - Allocate at least **32–48 GiB** of guest RAM (`MEM=49152`).
-- Keep `/etc/bazel.bazelrc` (`--sandbox_base=/tmp/bazel-sandbox` + `--strategy=Assembly=local`, preinstalled in `v0.1.4+`).
-- Cap Ninja concurrency (`fx build -j 4` or `-j 6`) during fat-LTO Rust link waves to avoid active-vCPU VM/TLB contention across 16 vCPUs.
+- Keep `/etc/bazel.bazelrc` (preinstalled in `v0.1.4+`; `v0.1.5` uses `--spawn_strategy=local` + `--strategy=FuchsiaBoardConfiguration=sandboxed`).
+- In `v0.1.5+`, Patch `0022` automatically caps local release `rustc_binary` concurrency (`highmem = max(1, cpu_cap // 4)`), so `fx build` runs unattended at default `-j` without manual `-j 4`/`-j 6` throttling.
+
+---
+
+## 5. `v0.1.5` Simplified Strategy & Empirical Results
+
+To keep the patch set minimal and avoid kernel-level complexity that did not eliminate active-vCPU fat-LTO contention on un-overcommitted hosts, `v0.1.5` made three targeted changes:
+
+1. **Reverted `v0.1.4`'s kernel fat-LTO patches (`0022` lock-free `/proc` and `0023` Zircon KVM `STEAL_TIME`/`PV_TLB_FLUSH`)**, while keeping Bottleneck 1 Starnix patches `0020` and `0021`.
+2. **New Patch `0022` — Cap local release `rustc_binary` concurrency by CPU and RAM (`build/toolchain/get_concurrent_jobs.py`, `build/rust/rustc_binary.gni`)**: Caps the `highmem` Ninja pool by `max(1, cpu_cap // 4)` in addition to RAM (`highmem = 4` on 16 vCPUs, `7` on 32-thread / 60 GiB `ashbot`) and assigns local release `rustc_binary` targets without an explicit `pool` to `//build/config:highmem`.
+3. **Switched `/etc/bazel.bazelrc` to `--spawn_strategy=local`** (removing `/etc/tmpfiles.d/bazel-sandbox.conf`), with `build --strategy=FuchsiaBoardConfiguration=sandboxed` because `assembly_config generate board` rejects directory symlinks from `gn_targets+` in the local execroot (`external/gn_targets+/boards/x64/_files/obj/boards/x64/paver`).
+
+### What Improved in `v0.1.5` vs `v0.1.3` and `v0.1.4`
+
+- **Unattended `fx build` at default `-j 16`**: Patch `0022` completely eliminated the `-j 16` fat-LTO stall without any manual `kill -STOP` or `-j 6` intervention. Peak RAM stayed at **29.7 GiB** (`31,091,076 KiB`) with **0 B swap** across the entire build.
+- **Incremental `product_bundle_eng.x64` Bazel step (`77.2s` → `37.6s` → `20.3s`, `3.80×` faster than `v0.1.3`, `1.85×` faster than `v0.1.4`)**: Warm incremental Bazel elapsed time dropped to **20.3s** (`5.55s` critical path; `78.9s` total `fx build`), matching native sandboxed Linux (`21.3s`). On a cold analysis cache immediately following a `--platforms` change (`host` → `fuchsia_sdk_x64`), Bazel elapsed time was **64.2s** (`128.2s` total `fx build`).
+- **Cold `fx build` (`~35h 43m` → `~20h 29m` → `28h 51m` cumulative)**:
+  - Cumulative wall time across the run was **28h 51m 18s** (`103,878s`: Phase 1 `29,643s` + Phase 2 `74,088s` + Phase 3 `147s` after pausing/resuming once and adding `FuchsiaBoardConfiguration=sandboxed` at `[11,595/11,622]`) — **1.24× faster (`-6h 52m`) than `v0.1.3`** with zero manual `-j` throttling, though slower than `v0.1.4`'s `~20h 29m`.
+  - Why cold `fx build` was slower than `v0.1.4` despite faster warm incremental Bazel: under `--spawn_strategy=local`, all ~40,000 cold Bazel actions read/write directly inside `/mnt` (`remotefs`/Fxfs) instead of RAM-backed `/tmp/bazel-sandbox` (`tmpfs`), so cold host-tools and product-bundle actions averaged **40–90s** each on Fxfs (vs **5–15s** on `tmpfs` during host-tools in `v0.1.4`).
+- **Self-hosted boot + Chocolate Doom verification**: Exported `/mnt/selfhost-v015-x64.zip` (`378 MiB`) in **10s**, booted it inside the outer VM (`MEM=4096 SMP=4 SSH_PORT=2223`) to SSH in **43s** under nested QEMU TCG, and verified `chocolate-doom` + `freedoom` initialization cleanly.
