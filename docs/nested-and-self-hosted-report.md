@@ -143,7 +143,7 @@ To address both bottlenecks with upstream-aligned changes, `v0.1.4` added four F
 
 - Resize `fxfs.qcow2` to at least **250–500 GiB** (`qemu-img resize fxfs.qcow2 500G`) and build under `/mnt`.
 - Allocate at least **32–48 GiB** of guest RAM (`MEM=49152`).
-- Keep `/etc/bazel.bazelrc` (preinstalled in `v0.1.4+`; `v0.1.5` uses `--spawn_strategy=local` + `--strategy=FuchsiaBoardConfiguration=sandboxed`).
+- Keep `/etc/bazel.bazelrc` (`--sandbox_base=/tmp/bazel-sandbox` + `--strategy=Assembly=local`, restored in `v0.1.6` to optimize cold builds; switch to `--spawn_strategy=local` + `--strategy=FuchsiaBoardConfiguration=sandboxed` if prioritizing warm incremental rebuilds).
 - In `v0.1.5+`, Patch `0022` automatically caps local release `rustc_binary` concurrency (`highmem = max(1, cpu_cap // 4)`), so `fx build` runs unattended at default `-j` without manual `-j 4`/`-j 6` throttling.
 
 ---

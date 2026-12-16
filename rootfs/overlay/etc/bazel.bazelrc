@@ -1,7 +1,6 @@
-# Avoid Bazel's per-action processwrapper-sandbox symlink-forest creation on
-# fxfs/Starnix (which triggers O(inputs) symlink/unlink storms per action).
-# FuchsiaBoardConfiguration invokes `assembly_config generate board`, which
-# rejects directory symlinks from `gn_targets+` in the local execroot, so keep
-# that single action sandboxed.
-build --spawn_strategy=local
-build --strategy=FuchsiaBoardConfiguration=sandboxed
+# Put Bazel's ephemeral processwrapper-sandbox symlink forests on RAM-backed
+# tmpfs instead of Fxfs (/mnt) so O(inputs) symlink/unlink storms do not cross
+# Starnix -> Fxfs FIDL IPC. Keep Assembly actions local so ffx-product writes
+# product-bundle repositories directly on /mnt (avoids cross-device EIO).
+build --sandbox_base=/tmp/bazel-sandbox
+build --strategy=Assembly=local
