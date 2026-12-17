@@ -205,6 +205,57 @@ Record timings next to the previous release's.
 - [ ] Starting again boots normally. Packages installed in the container are
       gone after the restart, as expected.
 
+**Self-hosted build benchmark (x64, when kernel/Starnix/Bazel/build perf changed)**
+
+Run against `fuchsia-qemu-x64.zip` on a Linux x64 KVM host with >= 60 GiB RAM
+and >= 500 GiB free disk (the same host used for the native Linux baseline):
+
+1. Unpack `fuchsia-qemu-x64.zip`, resize the persistent Fxfs disk to 500 GiB,
+   and boot the outer VM with 48 GiB RAM and 16 vCPUs:
+
+   ```bash
+   unzip fuchsia-qemu-x64.zip -d selfhost-vm && cd selfhost-vm/fuchsia-qemu-x64
+   qemu-img resize fxfs.qcow2 500G
+   MEM=49152 SMP=16 SSH_PORT=2222 AUDIO=none ./run-qemu.sh --headless
+   ```
+
+2. Copy this repo into `/mnt/debian-on-fuchsia` and install guest build tools
+   (ephemeral across reboots):
+
+   ```bash
+   scp -P 2222 -r /path/to/debian-on-fuchsia debian@127.0.0.1:/mnt/debian-on-fuchsia
+   ssh -p 2222 debian@127.0.0.1 \
+     "sudo apt-get update && sudo apt-get install -y git curl unzip zip sshpass qemu-system-x86 ca-certificates python3 mmdebstrap jq"
+   ```
+
+3. Inside the VM, run the full clean self-hosted build under `/mnt` (recording
+   wall-clock seconds for each stage, peak RAM/swap from `/proc/meminfo`, and
+   peak `/mnt/fuchsia` disk usage):
+
+   - Bootstrap `jiri` into `/mnt/fuchsia`, symlink `ln -sfn /mnt/fuchsia ~/fuchsia`,
+     import the pinned `integration_revision`, and run
+     `jiri -j=6 update -fetch-packages-timeout=120 -hook-timeout=24`.
+   - `git checkout -b debian-gui && git am --3way /mnt/debian-on-fuchsia/patches/*.patch`.
+   - Build the rootfs:
+     `sudo /mnt/debian-on-fuchsia/rootfs/build-rootfs.sh /mnt/fuchsia/local/debian_x64.tar`.
+   - Create `/mnt/fuchsia/local/BUILD.gn` (`assembly_developer_overrides("debian_gui")`)
+     and run `fx set workbench_eng.x64 --release` with the standard args.
+   - Time a full clean `fx build` at default concurrency.
+   - Time a warm incremental `product_bundle_eng.x64` Bazel rebuild:
+     `touch /mnt/fuchsia/local/debian_x64.tar && fx build //products/workbench:workbench_eng.x64_bazel_action`
+     (run a second time if Bazel reports `--platforms` changed so the analysis cache is warm).
+   - Export `/mnt/selfhost-x64.zip` with `scripts/export-qemu-zip.sh -d out/workbench_eng.x64-release /mnt/selfhost-x64.zip`.
+   - Unzip `/mnt/selfhost-x64.zip` and boot it inside the outer VM
+     (`MEM=4096 SMP=4 SSH_PORT=2223 AUDIO=none ./run-qemu.sh --headless`),
+     time SSH readiness, and verify `chocolate-doom` + `freedoom` under `GALLIUM_DRIVER=softpipe`.
+
+- [ ] Clean self-hosted `fx build`, warm incremental Bazel time, peak RAM/swap,
+      peak disk, and nested TCG boot + Doom results recorded.
+- [ ] Added the new version's column and section to
+      [docs/nested-and-self-hosted-report.md](docs/nested-and-self-hosted-report.md)
+      without removing previous versions' measurements, and added the new bar to
+      [docs/self-hosted-build-times.svg](docs/self-hosted-build-times.svg).
+
 ### When something fails
 
 Fix it and rebuild, or list it as a known issue in DEVELOPMENT.md and the
