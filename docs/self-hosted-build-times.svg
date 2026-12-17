@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 420" width="780" height="420" role="img" aria-label="Self-hosted clean fx build time by version compared to native Linux">
+  <defs>
+    <style>
+      .bg { fill: #ffffff; stroke: #d0d7de; stroke-width: 1; }
+      .title { font: 600 17px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
+      .subtitle { font: 400 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #59636e; }
+      .axis-label { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
+      .tick { font: 400 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #59636e; }
+      .x-label { font: 600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
+      .x-sub { font: 400 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #59636e; }
+      .bar-val { font: 600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
+      .grid { stroke: #eaeef2; stroke-width: 1; }
+      .axis { stroke: #8c959f; stroke-width: 1.2; }
+      .ref-line { stroke: #1a7f37; stroke-width: 2.2; stroke-dasharray: 6 4; }
+      .ref-pill { fill: #dafbe1; stroke: #1a7f37; stroke-width: 1; }
+      .ref-text { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #116329; }
+      .ref-tick { font: 600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #116329; }
+    </style>
+  </defs>
+
+  <!-- Card background -->
+  <rect class="bg" x="0.5" y="0.5" width="779" height="419" rx="10" ry="10"/>
+
+  <!-- Header -->
+  <text class="title" x="36" y="34">Self-Hosted Clean fx build Time (workbench_eng.x64-release)</text>
+  <text class="subtitle" x="36" y="54">In-VM (16 vCPUs KVM, 48 GiB RAM) vs. Native Linux (32 threads) on AMD Ryzen 9 9950X</text>
+
+  <!-- Legend row (y=68..92, completely clear of bars and title) -->
+  <rect x="36" y="72" width="12" height="12" rx="2" fill="#0969da"/>
+  <text class="subtitle" x="54" y="82">Self-hosted in-VM clean build</text>
+  <rect class="ref-pill" x="498" y="66" width="242" height="24" rx="12" ry="12"/>
+  <line class="ref-line" x1="510" y1="78" x2="532" y2="78"/>
+  <text class="ref-text" x="540" y="82">Native Linux: 32m 54s (0.55h)</text>
+
+  <!-- Plot area: x=90..700 (width=610), y=105..345 (height=240 => 6px per hour, 0h=345, 40h=105) -->
+  <!-- Horizontal gridlines & Y ticks -->
+  <line class="grid" x1="90" y1="105" x2="700" y2="105"/>
+  <text class="tick" x="80" y="109" text-anchor="end">40h</text>
+
+  <line class="grid" x1="90" y1="165" x2="700" y2="165"/>
+  <text class="tick" x="80" y="169" text-anchor="end">30h</text>
+
+  <line class="grid" x1="90" y1="225" x2="700" y2="225"/>
+  <text class="tick" x="80" y="229" text-anchor="end">20h</text>
+
+  <line class="grid" x1="90" y1="285" x2="700" y2="285"/>
+  <text class="tick" x="80" y="289" text-anchor="end">10h</text>
+
+  <line class="axis" x1="90" y1="345" x2="700" y2="345"/>
+  <text class="tick" x="80" y="349" text-anchor="end">0h</text>
+
+  <!-- Y axis line and rotated label -->
+  <line class="axis" x1="90" y1="105" x2="90" y2="345"/>
+  <text class="axis-label" transform="translate(28, 225) rotate(-90)" text-anchor="middle">Clean Build Time (hours)</text>
+
+  <!-- Bars (bar width = 100, centers at 205, 395, 585) -->
+  <!-- v0.1.3: 35h 43m = 35.72h => height = 214.3, y = 130.7 -->
+  <rect x="155" y="130.7" width="100" height="214.3" rx="4" ry="4" fill="#6e7781"/>
+  <text class="bar-val" x="205" y="122" text-anchor="middle">35h 43m</text>
+  <text class="x-label" x="205" y="368" text-anchor="middle">v0.1.3</text>
+  <text class="x-sub" x="205" y="384" text-anchor="middle">Baseline (manual -j 6)</text>
+
+  <!-- v0.1.4: 20h 29m = 20.48h => height = 122.9, y = 222.1 -->
+  <rect x="345" y="222.1" width="100" height="122.9" rx="4" ry="4" fill="#0969da"/>
+  <text class="bar-val" x="395" y="213" text-anchor="middle">20h 29m</text>
+  <text class="x-label" x="395" y="368" text-anchor="middle">v0.1.4</text>
+  <text class="x-sub" x="395" y="384" text-anchor="middle">tmpfs Bazel sandbox</text>
+
+  <!-- v0.1.5: 28h 51m = 28.85h => height = 173.1, y = 171.9 -->
+  <rect x="535" y="171.9" width="100" height="173.1" rx="4" ry="4" fill="#54aeff"/>
+  <text class="bar-val" x="585" y="163" text-anchor="middle">28h 51m</text>
+  <text class="x-label" x="585" y="368" text-anchor="middle">v0.1.5</text>
+  <text class="x-sub" x="585" y="384" text-anchor="middle">local Bazel + highmem=4</text>
+
+  <!-- Native Linux horizontal reference line: 32m 54s = 0.55h => y = 345 - 3.3 = 341.7 -->
+  <line class="ref-line" x1="90" y1="341.7" x2="700" y2="341.7"/>
+  <text class="ref-tick" x="706" y="345">0.55h</text>
+
+  <!-- Footer note -->
+  <text class="subtitle" x="36" y="408">Click chart for full methodology, incremental timings, and bottleneck analysis.</text>
+</svg>

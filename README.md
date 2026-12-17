@@ -72,3 +72,11 @@ emulator bundle, start it with `SSH_PORT=2222` (see
 > That key's private half is in this repository and the password is well
 > known, so this is only safe on localhost. Don't forward the port to a
 > network others can reach.
+
+## Self-hosted build performance
+
+`debian-on-fuchsia` can check out and build itself (`workbench_eng.x64-release`
+plus the Debian rootfs) from source inside the VM. Click the chart below for the
+full [Nested Virtualization & Self-Hosted Fuchsia Build Report](docs/nested-and-self-hosted-report.md):
+
+[![Self-hosted clean fx build time by version compared to native Linux](docs/self-hosted-build-times.svg)](docs/nested-and-self-hosted-report.md)
