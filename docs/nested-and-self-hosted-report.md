@@ -84,23 +84,23 @@ After building `workbench_eng.x64` from scratch inside the VM and exporting `/mn
 
 ---
 
-## 3. Performance Comparison: Inside VM (`v0.1.3`, `v0.1.4` & `v0.1.5`) vs Outside VM
+## 3. Performance Comparison: Inside VM (`v0.1.3`–`v0.1.6`) vs Outside VM
 
 All measurements were taken on the same host (`ashbot`, Ryzen 9 9950X, 32 threads, 60.5 GiB RAM, NVMe) with the same outer VM sizing (`MEM=49152`, `SMP=16` KVM, `500G` `fxfs.qcow2` at `/mnt`).
 
-| Stage / Workload | Outside VM (Native Linux, 32 threads) | Inside VM `v0.1.3` (16 vCPUs KVM) | Inside VM `v0.1.4` (16 vCPUs KVM) | Inside VM `v0.1.5` (16 vCPUs KVM) | `v0.1.5` vs `v0.1.3` | Notes |
+| Stage / Workload | Outside VM (Native Linux, 32 threads) | Inside VM `v0.1.3` (16 vCPUs KVM) | Inside VM `v0.1.4` (16 vCPUs KVM) | Inside VM `v0.1.5` (16 vCPUs KVM) | Inside VM `v0.1.6` (16 vCPUs KVM) | Notes |
 |---|---:|---:|---:|---:|---:|---|
-| `jiri update` checkout (`-j=6`, 41 GiB, 127 CIPD pkgs) | 37m 18s | **37m 02s** (2,222s) | **37m 11s** (2,231s) | **37m 10s** (2,230s) | ~1.00× | Network-bound; Fxfs unzip peaked at 300–447 MB/s |
-| `git am` (15 → 23 → 22 patches) | ~4s | **4s** | **5s** | **5s** | ~1.0× | Instantaneous |
-| `rootfs/build-rootfs.sh` (`mmdebstrap`, 786 MiB) | 1m 11s | **49s** | **50s** | **50s** | ~1.0× | Runs in RAM-backed `/tmp` (`tmpfs`) + network-bound apt |
-| `fx set` (GN generation) | ~15–20s | **34s** | **34s** | **31s** | 1.10× | Single-process GN on 16 vCPUs |
-| `fx build` (`workbench_eng.x64-release`, full cold build) | **32m 54s** | **~35h 43m** active wall time (`~65×`) | **~20h 29m** active wall time (`~37×`) | **28h 51m** cumulative (`~53×`) | **1.24× faster (-6h 52m)** | Zero manual `-j` throttling in `v0.1.5`; see `v0.1.5` analysis below |
-| Peak RAM during `fx build` | 37.0 GiB | **31.2 GiB** (`32,707,712 KiB`) | **29.2 GiB** (`30,642,608 KiB`) | **29.7 GiB** (`31,091,076 KiB`) | -1.5 GiB | 0 B swap used in VM (47 GiB guest RAM) |
-| Peak disk usage (`/mnt/fuchsia`) | ~130 GiB | **135 GiB** | **136 GiB** | **133 GiB** | ~0.99× | 500 GiB `fxfs.qcow2` (27% used) |
-| Incremental `product_bundle_eng.x64` Bazel step | 21.3s | **77.2s** (`3.6×`) | **37.6s** (`1.8×`) | **20.3s** (`0.95×`) | **3.80× faster** | Warm Bazel elapsed time (`5.55s` critical path; `78.9s` end-to-end `fx build`; `64.2s` on cold analysis after `--platforms` flip) |
-| `export-qemu-zip.sh` (378 MiB zip) | 7s | **10s** | **11s** | **10s** | ~1.0× | Sequential read/zip on Fxfs |
-| Boot to SSH / desktop (x64 KVM) | 7s | — | **4s** (SSH) | **4s** (SSH) | — | Outer VM on host KVM (QEMU 10.0.13) |
-| Boot to SSH / desktop (x64 TCG) | 15s | **39s** (nested TCG) | **38s** (nested TCG) | **43s** (nested TCG) | ~1.0× | Self-hosted inner VM under QEMU 7.2 single-thread TCG + Chocolate Doom verified |
+| `jiri update` checkout (`-j=6`, 41 GiB, 127 CIPD pkgs) | 37m 18s | **37m 02s** (2,222s) | **37m 11s** (2,231s) | **37m 10s** (2,230s) | **37m 19s** (2,239s) | Network-bound; Fxfs unzip peaked at 300–447 MB/s |
+| `git am` (15 → 23 → 22 patches) | ~4s | **4s** | **5s** | **5s** | **5s** | Instantaneous |
+| `rootfs/build-rootfs.sh` (`mmdebstrap`, 786 MiB) | 1m 11s | **49s** | **50s** | **50s** | **49s** | Runs in RAM-backed `/tmp` (`tmpfs`) + network-bound apt |
+| `fx set` (GN generation) | ~15–20s | **34s** | **34s** | **31s** | **34s** | Single-process GN on 16 vCPUs |
+| `fx build` (`workbench_eng.x64-release`, full cold build) | **32m 54s** | **~35h 43m** active (`~65×`) | **~20h 29m** active (`~37×`) | **28h 51m** cumulative (`~53×`) | **31h 07m** unattended (`~57×`) | `v0.1.5`/`v0.1.6`: zero manual `-j` throttling; see Section 6 |
+| Peak RAM during `fx build` | 37.0 GiB | **31.2 GiB** (`32,707,712 KiB`) | **29.2 GiB** (`30,642,608 KiB`) | **29.7 GiB** (`31,091,076 KiB`) | **24.5 GiB** (`25,666,304 KiB`) | 0 B swap used in VM (47 GiB guest RAM) |
+| Peak disk usage (`/mnt/fuchsia`) | ~130 GiB | **135 GiB** | **136 GiB** | **133 GiB** | **135 GiB** | 500 GiB `fxfs.qcow2` (27% used) |
+| Incremental `product_bundle_eng.x64` Bazel step | 21.3s | **77.2s** (`3.6×`) | **37.6s** (`1.8×`) | **20.3s** (`0.95×`) | **37.4s** (`1.8×`) | Bazel elapsed time (`v0.1.6` first run `37.4s`, `97.2s` total `fx build`) |
+| `export-qemu-zip.sh` (378 MiB zip) | 7s | **10s** | **11s** | **10s** | **11s** | Sequential read/zip on Fxfs |
+| Boot to SSH / desktop (x64 KVM) | 7s | — | **4s** (SSH) | **4s** (SSH) | **3s** (SSH) | Outer VM on host KVM (QEMU 10.0.13) |
+| Boot to SSH / desktop (x64 TCG) | 15s | **39s** (nested TCG) | **38s** (nested TCG) | **43s** (nested TCG) | **74s** (nested TCG) | Self-hosted inner VM under QEMU 7.2 single-thread TCG + Chocolate Doom verified |
 
 ### `v0.1.3` Bottleneck Analysis: Why Full `fx build` Was ~65× Slower Inside the VM
 
@@ -164,3 +164,18 @@ To keep the patch set minimal and avoid kernel-level complexity that did not eli
   - Cumulative wall time across the run was **28h 51m 18s** (`103,878s`: Phase 1 `29,643s` + Phase 2 `74,088s` + Phase 3 `147s` after pausing/resuming once and adding `FuchsiaBoardConfiguration=sandboxed` at `[11,595/11,622]`) — **1.24× faster (`-6h 52m`) than `v0.1.3`** with zero manual `-j` throttling, though slower than `v0.1.4`'s `~20h 29m`.
   - Why cold `fx build` was slower than `v0.1.4` despite faster warm incremental Bazel: under `--spawn_strategy=local`, all ~40,000 cold Bazel actions read/write directly inside `/mnt` (`remotefs`/Fxfs) instead of RAM-backed `/tmp/bazel-sandbox` (`tmpfs`), so cold host-tools and product-bundle actions averaged **40–90s** each on Fxfs (vs **5–15s** on `tmpfs` during host-tools in `v0.1.4`).
 - **Self-hosted boot + Chocolate Doom verification**: Exported `/mnt/selfhost-v015-x64.zip` (`378 MiB`) in **10s**, booted it inside the outer VM (`MEM=4096 SMP=4 SSH_PORT=2223`) to SSH in **43s** under nested QEMU TCG, and verified `chocolate-doom` + `freedoom` initialization cleanly.
+
+---
+
+## 6. `v0.1.6` Controlled Comparison (`tmpfs` Sandbox + `highmem=4`, Unattended)
+
+`v0.1.6` kept the exact same 22 Fuchsia patches as `v0.1.5` (including Patch `0022`'s `highmem=4` CPU+RAM cap, without `v0.1.4`'s kernel `PV_TLB_FLUSH` or lock-free `/proc` patches) and restored `v0.1.4`'s `/etc/bazel.bazelrc` (`--sandbox_base=/tmp/bazel-sandbox` + `--strategy=Assembly=local`), giving a direct apples-to-apples comparison of Bazel's `tmpfs` sandbox (`v0.1.6`) against `--spawn_strategy=local` (`v0.1.5`).
+
+### Key Empirical Findings
+
+- **Single uninterrupted unattended run**: `fx build` ran from start to finish at default `-j 16` with zero manual intervention in **31h 06m 55s** (`112,015s`), with the lowest peak memory of any release (**24.5 GiB**, `25,666,304 KiB`, **0 B swap**).
+- **`v0.1.5` (`--spawn_strategy=local`) outperformed `v0.1.6` (`--sandbox_base=/tmp/bazel-sandbox`) on identical patches**:
+  - **Cold `fx build`**: `28h 51m` (`v0.1.5`) vs `31h 07m` (`v0.1.6`, `+2h 16m`). The 20,340-action platform/AIB Bazel invocation alone took `29,670s` (~8h 15m) under `tmpfs` sandboxing due to per-action sandbox setup/teardown and cross-filesystem output copies (`/tmp` → `/mnt`).
+  - **Incremental `product_bundle_eng.x64` Bazel step**: `20.3s` warm (`v0.1.5`) vs `37.4s` (`v0.1.6`, matching `v0.1.4`'s `37.6s`).
+- **Why `v0.1.4` (`~20h 29m`) remained the fastest cold build**: Unlike `v0.1.5` and `v0.1.6`, `v0.1.4` included Zircon x86 KVM `STEAL_TIME`/`PV_TLB_FLUSH` (former Patch `0023`) and ran the second half of the build at lower concurrency (`-j 6` after capping the fat-LTO wave), avoiding both cross-vCPU TLB shootdown overhead and 16-way Fxfs FIDL contention.
+- **Self-hosted boot + Chocolate Doom verification**: Exported `/mnt/selfhost-v016-x64.zip` (`378 MiB`) in **11s**, booted it inside the outer VM (`MEM=4096 SMP=4 SSH_PORT=2223`) to SSH in **74s** under nested QEMU TCG, and verified `chocolate-doom` + `freedoom` initialization cleanly.
