@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Runs Tier 1 real-build subgraph proxy benchmarks against a Fuchsia checkout,
+# combines results into JSON, and estimates full clean `fx build` time.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FUCHSIA_DIR="${FUCHSIA_DIR:-/mnt/fuchsia}"
+JOBS=16
+MAX_ACTIONS=150
+MAX_SECONDS=240
+BAZEL_HOST_TARGET="//build/bazel/examples/hello_cpp:hello_cpp"
+BAZEL_PLAT_TARGET="//products/workbench:workbench_eng.x64"
+NINJA_TARGET="host_x64/fidlc"
+LTO_TARGETS="lowpan_ot_driver,setui_service,iquery,grand_swd_binary"
+SKIP_LTO=0
+SKIP_INCREMENTAL=0
+OUT_JSON=""
+BASELINE_JSON=""
+BASELINE_HOURS="31.11"
+
+usage() {
+  cat <<EOF
+Usage: $(basename "$0") [OPTIONS]
+  --fuchsia-dir DIR        Fuchsia checkout root (default: $FUCHSIA_DIR)
+  --jobs N                 Concurrency -j for Bazel/Ninja slices (default: $JOBS)
+  --max-actions N          Max cold Bazel actions per slice (default: $MAX_ACTIONS)
+  --max-seconds S          Hard time cap per Bazel slice (default: $MAX_SECONDS)
+  --bazel-host-target L    Host Bazel target (default: $BAZEL_HOST_TARGET)
+  --bazel-plat-target L    Platform Bazel target (default: $BAZEL_PLAT_TARGET)
+  --ninja-target T         Ninja target to clean & rebuild (default: $NINJA_TARGET)
+  --lto-targets CSV        4 release rustc_binary targets (default: $LTO_TARGETS)
+  --skip-lto               Skip fat-LTO mini-wave (e.g. if tree not yet built once)
+  --skip-incremental       Skip warm incremental product_bundle_eng.x64 step
+  --out PATH               Combined JSON output path (default: /tmp/build-proxies-<ts>.json)
+  --baseline PATH          Baseline Tier 1 JSON for relative scaling
+  --baseline-hours H       Baseline full fx build hours (default: $BASELINE_HOURS)
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --fuchsia-dir)       FUCHSIA_DIR="$2"; shift 2 ;;
+    --jobs)              JOBS="$2"; shift 2 ;;
+    --max-actions)       MAX_ACTIONS="$2"; shift 2 ;;
+    --max-seconds)       MAX_SECONDS="$2"; shift 2 ;;
+    --bazel-host-target) BAZEL_HOST_TARGET="$2"; shift 2 ;;
+    --bazel-plat-target) BAZEL_PLAT_TARGET="$2"; shift 2 ;;
+    --ninja-target)      NINJA_TARGET="$2"; shift 2 ;;
+    --lto-targets)       LTO_TARGETS="$2"; shift 2 ;;
+    --skip-lto)          SKIP_LTO=1; shift ;;
+    --skip-incremental)  SKIP_INCREMENTAL=1; shift ;;
+    --out)               OUT_JSON="$2"; shift 2 ;;
+    --baseline)          BASELINE_JSON="$2"; shift 2 ;;
+    --baseline-hours)    BASELINE_HOURS="$2"; shift 2 ;;
+    -h|--help)           usage; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; usage; exit 1 ;;
+  esac
+done
+
+STAGE_DIR="$(mktemp -d)"
+trap 'rm -rf "$STAGE_DIR"' EXIT
+
+if [[ -z "$OUT_JSON" ]]; then
+  OUT_JSON="/tmp/build-proxies-j${JOBS}-$(date +%Y%m%d-%H%M%S).json"
+fi
+
+# 1a. Cold Bazel host-tools slice
+"$HERE/bench_bazel_slice.sh" \
+  --fuchsia-dir "$FUCHSIA_DIR" \
+  --mode host \
+  --target "$BAZEL_HOST_TARGET" \
+  --jobs "$JOBS" \
+  --max-actions "$MAX_ACTIONS" \
+  --max-seconds "$MAX_SECONDS" \
+  --json "$STAGE_DIR/bazel_host.json"
+
+echo ""
+
+# 1b. Cold Bazel platform/product slice
+"$HERE/bench_bazel_slice.sh" \
+  --fuchsia-dir "$FUCHSIA_DIR" \
+  --mode platform \
+  --target "$BAZEL_PLAT_TARGET" \
+  --jobs "$JOBS" \
+  --max-actions "$MAX_ACTIONS" \
+  --max-seconds "$MAX_SECONDS" \
+  --json "$STAGE_DIR/bazel_platform.json"
+
+echo ""
+
+# 2. Clean Ninja C++/FIDL slice
+"$HERE/bench_ninja_slice.sh" \
+  --fuchsia-dir "$FUCHSIA_DIR" \
+  --target "$NINJA_TARGET" \
+  --jobs "$JOBS" \
+  --json "$STAGE_DIR/ninja_slice.json"
+
+echo ""
+
+# 3. Fat-LTO rustc_binary mini-wave
+if [[ "$SKIP_LTO" -eq 0 ]]; then
+  "$HERE/bench_lto_wave.sh" \
+    --fuchsia-dir "$FUCHSIA_DIR" \
+    --targets "$LTO_TARGETS" \
+    --jobs "$JOBS" \
+    --json "$STAGE_DIR/lto_wave.json"
+  echo ""
+fi
+
+# 4. Warm incremental product_bundle_eng.x64 Bazel step
+if [[ "$SKIP_INCREMENTAL" -eq 0 && -f "$FUCHSIA_DIR/local/debian_x64.tar" ]]; then
+  "$HERE/bench_incremental_bazel.sh" \
+    --fuchsia-dir "$FUCHSIA_DIR" \
+    --runs 1 \
+    --json "$STAGE_DIR/incremental_bazel.json"
+  echo ""
+fi
+
+# Combine into a single JSON
+python3 - "$STAGE_DIR" "$OUT_JSON" "$JOBS" <<'PY'
+import json, os, platform, sys, time
+
+stage_dir, out_json, jobs_s = sys.argv[1:4]
+combined = {
+    "suite": "tier1_build_proxies",
+    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    "jobs": int(jobs_s),
+    "uname": platform.uname()._asdict(),
+}
+for key in ["bazel_host", "bazel_platform", "ninja_slice", "lto_wave", "incremental_bazel"]:
+    p = os.path.join(stage_dir, f"{key}.json")
+    if os.path.exists(p):
+        combined[key] = json.load(open(p))
+
+os.makedirs(os.path.dirname(os.path.abspath(out_json)), exist_ok=True)
+with open(out_json, "w") as f:
+    json.dump(combined, f, indent=2)
+print(f"Wrote combined results to {out_json}")
+PY
+
+echo ""
+if [[ -n "$BASELINE_JSON" ]]; then
+  python3 "$HERE/estimate-build-time.py" "$OUT_JSON" \
+    --baseline "$BASELINE_JSON" \
+    --baseline-hours "$BASELINE_HOURS"
+else
+  python3 "$HERE/estimate-build-time.py" "$OUT_JSON"
+fi

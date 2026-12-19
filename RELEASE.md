@@ -252,7 +252,7 @@ and >= 500 GiB free disk (the same host used for the native Linux baseline):
 - [ ] Clean self-hosted `fx build`, warm incremental Bazel time, peak RAM/swap,
       peak disk, and nested TCG boot + Doom results recorded.
 - [ ] Added the new version's column and section to
-      [docs/nested-and-self-hosted-report.md](docs/nested-and-self-hosted-report.md)
+      [self-host/README.md](self-host/README.md)
       without removing previous versions' measurements, and added the new bar to
       [docs/self-hosted-build-times.svg](docs/self-hosted-build-times.svg).
 

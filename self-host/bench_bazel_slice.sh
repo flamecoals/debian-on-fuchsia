@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+# Tier 1.1: Cold Bazel Action-Throughput Slice Benchmark.
+#
+# Runs a bounded cold Bazel build inside a Fuchsia checkout (using a fresh
+# --output_base or --clean) and measures effective cold actions/sec. Stops
+# cleanly once --max-actions complete or --max-seconds elapse so each run
+# stays under 5 minutes.
+set -euo pipefail
+
+FUCHSIA_DIR="${FUCHSIA_DIR:-/mnt/fuchsia}"
+TARGET=""
+MODE="host"
+JOBS=16
+MAX_ACTIONS=150
+MAX_SECONDS=240
+OUTPUT_BASE=""
+EXTRA_BAZEL_ARGS=""
+JSON_OUT=""
+
+usage() {
+  cat <<EOF
+Usage: $(basename "$0") [OPTIONS]
+  --fuchsia-dir DIR     Fuchsia checkout root (default: $FUCHSIA_DIR)
+  --mode host|platform  Slice label recorded in JSON (default: $MODE)
+  --target LABEL        Bazel target label to build (required, or defaults by mode)
+  --jobs N              Bazel --jobs concurrency (default: $JOBS)
+  --max-actions N       Stop after N completed Bazel actions (default: $MAX_ACTIONS)
+  --max-seconds S       Hard wall-time cap in seconds (default: $MAX_SECONDS)
+  --output-base DIR     Isolated Bazel output_base (default: <out>/bench-bazel-<mode>-<pid>)
+  --extra-args STR      Extra flags passed to 'fx bazel build'
+  --json PATH           Write JSON results to PATH
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --fuchsia-dir) FUCHSIA_DIR="$2"; shift 2 ;;
+    --mode)        MODE="$2"; shift 2 ;;
+    --target)      TARGET="$2"; shift 2 ;;
+    --jobs)        JOBS="$2"; shift 2 ;;
+    --max-actions) MAX_ACTIONS="$2"; shift 2 ;;
+    --max-seconds) MAX_SECONDS="$2"; shift 2 ;;
+    --output-base) OUTPUT_BASE="$2"; shift 2 ;;
+    --extra-args)  EXTRA_BAZEL_ARGS="$2"; shift 2 ;;
+    --json)        JSON_OUT="$2"; shift 2 ;;
+    -h|--help)     usage; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; usage; exit 1 ;;
+  esac
+done
+
+if [[ -z "$TARGET" ]]; then
+  if [[ "$MODE" == "host" ]]; then
+    TARGET="//build/bazel/examples/hello_cpp:hello_cpp"
+  else
+    TARGET="//products/workbench:workbench_eng.x64"
+  fi
+fi
+
+[[ -d "$FUCHSIA_DIR" ]] || { echo "Fuchsia dir not found: $FUCHSIA_DIR" >&2; exit 1; }
+FX_BIN="$FUCHSIA_DIR/.jiri_root/bin/fx"
+[[ -x "$FX_BIN" ]] || FX_BIN="$(command -v fx || true)"
+[[ -n "$FX_BIN" ]] || { echo "fx not found in $FUCHSIA_DIR or PATH" >&2; exit 1; }
+
+if [[ -z "$OUTPUT_BASE" ]]; then
+  OUTPUT_BASE="$FUCHSIA_DIR/out/bench-bazel-${MODE}-$$"
+fi
+mkdir -p "$OUTPUT_BASE"
+
+cleanup() {
+  rm -rf "$OUTPUT_BASE"
+}
+trap cleanup EXIT
+
+echo "=== Cold Bazel Slice (mode=$MODE, target=$TARGET, jobs=$JOBS, cap=${MAX_ACTIONS} acts / ${MAX_SECONDS}s) ==="
+
+python3 - "$FUCHSIA_DIR" "$FX_BIN" "$OUTPUT_BASE" "$TARGET" "$MODE" "$JOBS" "$MAX_ACTIONS" "$MAX_SECONDS" "$EXTRA_BAZEL_ARGS" "$JSON_OUT" <<'PY'
+import json, os, re, select, signal, shlex, subprocess, sys, time
+
+(fuchsia_dir, fx_bin, output_base, target, mode, jobs_s,
+ max_actions_s, max_seconds_s, extra_args, json_out) = sys.argv[1:11]
+jobs = int(jobs_s)
+max_actions = int(max_actions_s)
+max_seconds = int(max_seconds_s)
+
+cmd = [
+    fx_bin, "bazel",
+    f"--output_base={output_base}",
+    "build",
+    f"--jobs={jobs}",
+    "--noshow_loading_progress",
+    "--ui_event_filters=+info,+stdout,+stderr",
+    "--color=no",
+    "--curses=no",
+]
+if extra_args.strip():
+    cmd.extend(shlex.split(extra_args))
+cmd.append(target)
+
+# Match Bazel progress lines like: [142 / 3,456] Compiling ...
+prog_re = re.compile(r"\[\s*([\d,]+)\s*/\s*([\d,]+)\s*\]")
+# Match Bazel final summary: INFO: Elapsed time: ..., Critical Path: ...
+# and: INFO: 123 processes: ...
+proc_re = re.compile(r"INFO:\s+(\d+)\s+processes?:")
+
+t0 = time.monotonic()
+exec_t0 = None
+completed = 0
+total_seen = 0
+capped_reason = None
+exit_code = None
+
+proc = subprocess.Popen(
+    cmd,
+    cwd=fuchsia_dir,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    text=True,
+    bufsize=1,
+    start_new_session=True,
+)
+
+def stop_proc(reason):
+    global capped_reason
+    capped_reason = reason
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGINT)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+
+try:
+    fd = proc.stdout.fileno()
+    buf = ""
+    while True:
+        now = time.monotonic()
+        if now - t0 >= max_seconds:
+            stop_proc("max_seconds")
+            break
+        rlist, _, _ = select.select([fd], [], [], 0.5)
+        if not rlist:
+            if proc.poll() is not None:
+                break
+            continue
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            break
+        buf += chunk.decode("utf-8", errors="replace")
+        while "\n" in buf or "\r" in buf:
+            # Split on either \n or \r
+            idx_n = buf.find("\n")
+            idx_r = buf.find("\r")
+            idxs = [i for i in (idx_n, idx_r) if i != -1]
+            idx = min(idxs)
+            line = buf[:idx]
+            buf = buf[idx + 1:]
+            m = prog_re.search(line)
+            if m:
+                c = int(m.group(1).replace(",", ""))
+                t = int(m.group(2).replace(",", ""))
+                if exec_t0 is None and c > 0:
+                    exec_t0 = time.monotonic()
+                if c > completed:
+                    completed = c
+                if t > total_seen:
+                    total_seen = t
+                if completed >= max_actions:
+                    stop_proc("max_actions")
+                    break
+            mp = proc_re.search(line)
+            if mp:
+                pcount = int(mp.group(1))
+                if pcount > completed:
+                    completed = pcount
+        if capped_reason:
+            break
+    if proc.poll() is None:
+        proc.wait()
+    exit_code = proc.returncode
+finally:
+    if proc.poll() is None:
+        stop_proc("cleanup")
+
+elapsed = time.monotonic() - t0
+exec_elapsed = (time.monotonic() - exec_t0) if exec_t0 is not None else elapsed
+aps_wall = completed / elapsed if elapsed > 0 else 0.0
+aps_exec = completed / exec_elapsed if exec_elapsed > 0 else 0.0
+
+result = {
+    "benchmark": f"bazel_slice_{mode}",
+    "mode": mode,
+    "target": target,
+    "jobs": jobs,
+    "actions_completed": completed,
+    "actions_total_seen": total_seen,
+    "elapsed_s": round(elapsed, 3),
+    "exec_elapsed_s": round(exec_elapsed, 3),
+    "actions_per_sec": round(aps_wall, 4),
+    "exec_actions_per_sec": round(aps_exec, 4),
+    "capped": capped_reason,
+    "exit_code": exit_code,
+}
+
+print(
+    f"mode={mode} jobs={jobs} completed={completed}/{total_seen} "
+    f"elapsed={result['elapsed_s']}s rate={result['actions_per_sec']:.3f} act/s "
+    f"(exec={result['exec_actions_per_sec']:.3f} act/s, capped={capped_reason})"
+)
+
+if json_out:
+    os.makedirs(os.path.dirname(os.path.abspath(json_out)), exist_ok=True)
+    with open(json_out, "w") as f:
+        json.dump(result, f, indent=2)
+
+if capped_reason is None and exit_code != 0:
+    sys.exit(exit_code)
+PY
