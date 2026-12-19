@@ -3,3 +3,7 @@
 
 # Emulator bundle and QEMU zip downloaded by Packer (export_dir).
 output/
+
+# Python bytecode caches.
+__pycache__/
+*.pyc
