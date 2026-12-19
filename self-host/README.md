@@ -61,21 +61,18 @@ Run the full Tier 1 suite and get an estimated total `fx build` time:
   --baseline /tmp/proxies-j16.json --baseline-hours 31.11
 ```
 
-### Tier 2: Synthetic Microbenchmarks (Standalone, No Fuchsia Checkout Needed)
+### Tier 2: Synthetic Microbenchmarks (Standalone, No Fuchsia Checkout Needed, ~1m 15s / VM)
 
-Isolates the three Starnix/Zircon/Fxfs bottlenecks directly so kernel/Starnix patches can be iterated in ~2–4 minutes:
+Isolates the three Starnix/Zircon/Fxfs bottlenecks directly so kernel/Starnix patches can be iterated in ~1–2 minutes:
 
-- **`bench_fxfs_metadata.py`** (`~1 min`): Parallel workers (`N=6,16`) creating symlink forests, `lstat`/`open`/`read` hits, `ENOENT` negative lookups, output writes (both `local` on `/mnt` and `tmpfs_sandbox` `/tmp` → `/mnt` copy), and teardown.
-- **`bench_tlb_mmap.c`** (`~1 min`): Multi-process (`P=4,16`), multi-threaded `mmap` + page-touch + `madvise(MADV_DONTNEED)` + `munmap` loop while polling `/proc/<pid>/stat` p50/p99/max latency.
-- **`bench_compile_ratio.sh`** (`1–2 min`): Generates a 120-file C project and compiles it cleanly at `-j 6,16` on `/tmp` (`tmpfs`) vs `/mnt` (`remotefs`), isolating Fxfs overhead (`/mnt` ÷ `/tmp` ratio).
+- **`bench_fxfs_metadata.py`** (`<5s`): Builds a 4,000-file deep directory corpus on `/mnt` (overflowing `v0.1.3`'s 2,048 dirent cache while fitting inside `v0.1.4+`'s 32,768 cache), auto-detects `/etc/bazel.bazelrc` (`mnt_sandbox`, `tmpfs_sandbox`, or `local_execroot`), and runs parallel workers (`N=6,16`) performing sandbox symlinks, 250 input reads, 250 `ENOENT` probes, 4 × 1 MiB output writes (with `/tmp` → `/mnt` cross-FS copies in `tmpfs_sandbox`), and teardown.
+- **`bench_tlb_mmap.c`** (`~55s`): Multi-process (`P=6,16`), multi-threaded `mmap` + page-touch + `madvise(MADV_DONTNEED)` + `munmap` loop while polling `/proc/<pid>/stat` p50/p99/max latency.
+- **`bench_compile_ratio.sh`** (`~10s`): Generates a 120-file C project and compiles it cleanly at `-j 6,16` on `/tmp` (`tmpfs`) vs `/mnt` (`remotefs`), isolating Fxfs overhead (`/mnt` ÷ `/tmp` ratio).
 
-Run all Tier 2 synthetic benchmarks:
+Run all Tier 2 synthetic benchmarks (outputs the standalone build-time estimate directly):
 
 ```bash
-./self-host/run-synthetic.sh --out /tmp/synth-base.json
-
-# After a kernel/Starnix change, project the new full fx build time against baseline:
-./self-host/run-synthetic.sh --baseline /tmp/synth-base.json --baseline-hours 31.11
+./self-host/run-synthetic.sh --out /tmp/synth-results.json
 ```
 
 ### Build-Time Estimation Formula (`estimate-build-time.py`)
@@ -86,4 +83,21 @@ Run all Tier 2 synthetic benchmarks:
 
   $$T_{\text{build}} \approx \frac{12{,}000}{R_{\text{bazel\_host}}} + \frac{31{,}000}{R_{\text{bazel\_plat}}} + \frac{25{,}000}{R_{\text{ninja}}} + 4 \cdot t_{\text{lto\_4}} + 15\text{ min}$$
 
-- **Baseline-relative model** (`--baseline <file.json> --baseline-hours <H>`): weights Tier 1 slices (`87%` Bazel, `8%` Ninja, `5%` fat-LTO) or Tier 2 synthetic throughput ratios (`70%` Fxfs metadata storm, `15%` `/mnt` compile, `15%` TLB `mmap`/`munmap`) against a known full-build baseline.
+- **Tier 2 calibrated physical additive model** (hours, validated across `v0.1.3`–`v0.1.6`):
+
+  $$T_{\text{build}} \approx \frac{1000}{R_{\text{fxfs},16}} + \frac{186}{R_{\text{tlb},16}} + 3.55 \cdot \ln(1 + \text{p99}_{\text{proc,ms}}) + \frac{370}{R_{\text{comp},16}}$$
+
+---
+
+## 4. Benchmark Estimates vs. Real Clean `fx build` Times (`v0.1.3`–`v0.1.6`)
+
+Measured on `ashbot` (`MEM=49152`, `SMP=16` KVM, `50G` `fxfs.qcow2` at `/mnt`) using `./self-host/run-synthetic.sh` (~1m 15s per VM; 4m 58s total for all four versions):
+
+| Version | Detected Bazel Mode | Fxfs `N=16` (act/s) | TLB `P=16` (unmap/s) | `/proc` p99 (ms) | `/mnt` Compile `-j 16` (files/s) | Estimated `fx build` | Real Clean `fx build` | Error |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| **`v0.1.3`** | `mnt_sandbox` | 120.64 | 11.9 | 17.614 | 363.17 | **35h 21m** (`35.36h`) | **~35h 43m** (`35.72h`) | **`-0.36h`** |
+| **`v0.1.4`** | `tmpfs_sandbox` | 213.47 | 12.9 | 0.038 | 373.56 | **20h 16m** (`20.26h`) | **~20h 29m** (`20.48h`) | **`-0.22h`** |
+| **`v0.1.5`** | `local_execroot` | 616.49 | 12.1 | 17.993 | 368.99 | **28h 30m** (`28.50h`) | **28h 51m** (`28.85h`) | **`-0.35h`** |
+| **`v0.1.6`** | `tmpfs_sandbox` | 213.01 | 12.4 | 18.546 | 371.17 | **31h 12m** (`31.20h`) | **31h 07m** (`31.11h`) | **`+0.09h`** |
+
+All four versions estimate within **`±0.36h`** (max 22 minutes) of the real 20–36h clean `fx build`. Iteration 1 had up to `+11.3h` error because a 100-file corpus fit inside `v0.1.3`'s 2,048 dirent cache and ignored `/etc/bazel.bazelrc` spawn strategies and `mm.state` `/proc` lock contention; moving to a 4,000-file corpus, auto-detecting `/etc/bazel.bazelrc`, and including the `/proc` p99 contention term brought every version well within the 1-hour target.

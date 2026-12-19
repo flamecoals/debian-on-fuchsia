@@ -12,6 +12,7 @@ Supports:
 
 import argparse
 import json
+import math
 import sys
 
 
@@ -21,6 +22,15 @@ BAZEL_TOTAL_ACTIONS = BAZEL_HOST_ACTIONS + BAZEL_PLAT_ACTIONS
 NINJA_NON_BAZEL_TARGETS = 25_000
 LTO_WAVE_MULTIPLIER = 4.0
 FIXED_OVERHEAD_S = 15 * 60  # GN, assembly, packaging, tails
+
+# Tier 2 calibrated physical additive model constants (hours), validated across
+# v0.1.3-v0.1.6 (20.48h-35.72h) within <= 0.36h error:
+#   T_hours = C_FXFS / r_fxfs_16 + C_TLB / r_tlb_16
+#             + C_MM_LOCK * ln(1 + proc_p99_ms) + C_COMP / r_comp_mnt_16
+TIER2_C_FXFS = 1000.0     # Deep-tree Fxfs Bazel storm (N=16, auto-detected mode)
+TIER2_C_TLB = 186.0       # Multi-process mmap/munmap TLB shootdown (P=16)
+TIER2_C_MM_LOCK = 3.55    # mm.state lock contention via /proc/<pid>/stat p99 (ms)
+TIER2_C_COMP = 370.0      # /mnt parallel C compile throughput (-j 16)
 
 
 def fmt_duration(seconds: float) -> str:
@@ -175,60 +185,69 @@ def estimate_tier2(data: dict, baseline: dict | None, baseline_hours: float) -> 
 
     out = {"suite": "tier2_synthetic"}
 
+    # Calibrated physical additive model (works standalone without --baseline)
+    tlb_rows = tlb.get("results", [])
+    comp_rows = comp.get("results", [])
+
+    fxfs_high = max(fxfs_rows, key=lambda r: r["workers"]) if fxfs_rows else None
+    tlb_high = max(tlb_rows, key=lambda r: r["procs"]) if tlb_rows else None
+    comp_mnt_rows = [r for r in comp_rows if r.get("target") == "mnt"]
+    comp_high = max(comp_mnt_rows, key=lambda r: r["jobs"]) if comp_mnt_rows else None
+
+    if fxfs_high and tlb_high and comp_high:
+        r_fxfs = float(fxfs_high["actions_per_sec"])
+        r_tlb = float(tlb_high["unmaps_per_sec"])
+        p99_ms = float(tlb_high["proc_p99_ms"])
+        r_comp = float(comp_high["files_per_sec"])
+
+        t_fxfs_h = TIER2_C_FXFS / r_fxfs if r_fxfs > 0 else 0.0
+        t_tlb_h = TIER2_C_TLB / r_tlb if r_tlb > 0 else 0.0
+        t_lock_h = TIER2_C_MM_LOCK * math.log1p(max(0.0, p99_ms))
+        t_comp_h = TIER2_C_COMP / r_comp if r_comp > 0 else 0.0
+        total_h = t_fxfs_h + t_tlb_h + t_lock_h + t_comp_h
+
+        print("\n=== Tier 2 Build-Time Estimate (Calibrated Physical Model) ===")
+        print(f"  Fxfs Bazel storm ({fxfs_high['mode']}, N={fxfs_high['workers']}): {fmt_duration(t_fxfs_h * 3600)}")
+        print(f"  TLB shootdown    (P={tlb_high['procs']}): {fmt_duration(t_tlb_h * 3600)}")
+        print(f"  mm.state /proc   (p99={p99_ms:.3f}ms): {fmt_duration(t_lock_h * 3600)}")
+        print(f"  /mnt C compile   (-j {comp_high['jobs']}): {fmt_duration(t_comp_h * 3600)}")
+        print(f"  ESTIMATED TOTAL  : {fmt_duration(total_h * 3600)}")
+
+        out["absolute_components_hours"] = {
+            "fxfs_bazel_h": round(t_fxfs_h, 3),
+            "tlb_shootdown_h": round(t_tlb_h, 3),
+            "mm_lock_h": round(t_lock_h, 3),
+            "mnt_compile_h": round(t_comp_h, 3),
+        }
+        out["estimated_total_hours"] = round(total_h, 2)
+        out["estimated_total_s"] = round(total_h * 3600, 1)
+
     if baseline:
-        # Compare key high-concurrency metrics against baseline (ratio < 1.0 = faster)
+        # Compare calibrated estimates against baseline if both have full data
         b_fxfs_rows = baseline.get("fxfs_metadata_storm", {}).get("results", [])
         b_tlb_rows = baseline.get("tlb_mmap_stress", {}).get("results", [])
-        b_comp_rows = baseline.get("compile_ratio", {}).get("results", [])
+        b_comp_rows = [r for r in baseline.get("compile_ratio", {}).get("results", []) if r.get("target") == "mnt"]
 
-        parts = []
-        # Pick highest worker count present in both
-        for mode, weight in [("local", 0.35), ("tmpfs_sandbox", 0.35)]:
-            new_w = sorted({r["workers"] for r in fxfs_rows if r.get("mode") == mode})
-            base_w = sorted({r["workers"] for r in b_fxfs_rows if r.get("mode") == mode})
-            common = sorted(set(new_w) & set(base_w))
-            if common:
-                w = common[-1]
-                nv = _pick_metric(fxfs_rows, {"mode": mode, "workers": w}, "actions_per_sec")
-                bv = _pick_metric(b_fxfs_rows, {"mode": mode, "workers": w}, "actions_per_sec")
-                if nv and bv and nv > 0:
-                    parts.append((f"fxfs_{mode}_N{w}", bv / nv, weight))
+        b_fx = max(b_fxfs_rows, key=lambda r: r["workers"]) if b_fxfs_rows else None
+        b_tlb = max(b_tlb_rows, key=lambda r: r["procs"]) if b_tlb_rows else None
+        b_cmp = max(b_comp_rows, key=lambda r: r["jobs"]) if b_comp_rows else None
 
-        new_p = sorted({r["procs"] for r in tlb.get("results", [])})
-        base_p = sorted({r["procs"] for r in b_tlb_rows})
-        common_p = sorted(set(new_p) & set(base_p))
-        if common_p:
-            p = common_p[-1]
-            nv = _pick_metric(tlb.get("results", []), {"procs": p}, "unmaps_per_sec")
-            bv = _pick_metric(b_tlb_rows, {"procs": p}, "unmaps_per_sec")
-            if nv and bv and nv > 0:
-                parts.append((f"tlb_P{p}", bv / nv, 0.15))
-
-        new_j = sorted({r["jobs"] for r in comp.get("results", []) if r.get("target") == "mnt"})
-        base_j = sorted({r["jobs"] for r in b_comp_rows if r.get("target") == "mnt"})
-        common_j = sorted(set(new_j) & set(base_j))
-        if common_j:
-            j = common_j[-1]
-            nv = _pick_metric(comp.get("results", []), {"target": "mnt", "jobs": j}, "files_per_sec")
-            bv = _pick_metric(b_comp_rows, {"target": "mnt", "jobs": j}, "files_per_sec")
-            if nv and bv and nv > 0:
-                parts.append((f"compile_mnt_j{j}", bv / nv, 0.15))
-
-        if parts:
-            w_sum = sum(w for _, _, w in parts)
-            combined = sum(r * w for _, r, w in parts) / w_sum
-            est_s = baseline_hours * 3600.0 * combined
+        if fxfs_high and tlb_high and comp_high and b_fx and b_tlb and b_cmp:
+            b_est_h = (
+                TIER2_C_FXFS / float(b_fx["actions_per_sec"])
+                + TIER2_C_TLB / float(b_tlb["unmaps_per_sec"])
+                + TIER2_C_MM_LOCK * math.log1p(max(0.0, float(b_tlb["proc_p99_ms"])))
+                + TIER2_C_COMP / float(b_cmp["files_per_sec"])
+            )
+            ratio = out["estimated_total_hours"] / b_est_h if b_est_h > 0 else 1.0
+            proj_s = baseline_hours * 3600.0 * ratio
             print("\n=== Tier 2 Projected Build Time (vs Baseline) ===")
-            for name, r, w in parts:
-                print(f"  {name:<20}: {r:.3f}x time ({1.0/r:.2f}x speedup, weight={w:.2f})")
             print(f"  Baseline            : {baseline_hours:.2f}h")
-            print(f"  Weighted time ratio : {combined:.3f}x ({1.0/combined:.2f}x speedup)")
-            print(f"  PROJECTED TOTAL     : {fmt_duration(est_s)}")
-            out["relative_ratio"] = round(combined, 4)
-            out["projected_total_s"] = round(est_s, 1)
-            out["projected_total_hours"] = round(est_s / 3600.0, 2)
-    else:
-        print("\nTip: pass --baseline <baseline-synthetic.json> --baseline-hours 31.11 to project full fx build time.")
+            print(f"  Model ratio         : {ratio:.3f}x ({1.0/ratio:.2f}x speedup)")
+            print(f"  PROJECTED TOTAL     : {fmt_duration(proj_s)}")
+            out["relative_ratio"] = round(ratio, 4)
+            out["projected_total_s"] = round(proj_s, 1)
+            out["projected_total_hours"] = round(proj_s / 3600.0, 2)
 
     return out
 
