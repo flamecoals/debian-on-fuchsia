@@ -10,10 +10,10 @@ set -euo pipefail
 FUCHSIA_DIR="${FUCHSIA_DIR:-/mnt/fuchsia}"
 TARGET=""
 MODE="host"
+BAZEL_CONFIG=""
 JOBS=16
-MAX_ACTIONS=150
+MAX_ACTIONS=2000
 MAX_SECONDS=240
-OUTPUT_BASE=""
 EXTRA_BAZEL_ARGS=""
 JSON_OUT=""
 
@@ -21,12 +21,12 @@ usage() {
   cat <<EOF
 Usage: $(basename "$0") [OPTIONS]
   --fuchsia-dir DIR     Fuchsia checkout root (default: $FUCHSIA_DIR)
-  --mode host|platform  Slice label recorded in JSON (default: $MODE)
-  --target LABEL        Bazel target label to build (required, or defaults by mode)
+  --mode host|platform  Slice label & default --config (default: $MODE)
+  --config NAME         Bazel --config (default: host or fuchsia_platform)
+  --target LABEL        Bazel target label to build (default depends on --mode)
   --jobs N              Bazel --jobs concurrency (default: $JOBS)
   --max-actions N       Stop after N completed Bazel actions (default: $MAX_ACTIONS)
   --max-seconds S       Hard wall-time cap in seconds (default: $MAX_SECONDS)
-  --output-base DIR     Isolated Bazel output_base (default: <out>/bench-bazel-<mode>-<pid>)
   --extra-args STR      Extra flags passed to 'fx bazel build'
   --json PATH           Write JSON results to PATH
 EOF
@@ -36,11 +36,11 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --fuchsia-dir) FUCHSIA_DIR="$2"; shift 2 ;;
     --mode)        MODE="$2"; shift 2 ;;
+    --config)      BAZEL_CONFIG="$2"; shift 2 ;;
     --target)      TARGET="$2"; shift 2 ;;
     --jobs)        JOBS="$2"; shift 2 ;;
     --max-actions) MAX_ACTIONS="$2"; shift 2 ;;
     --max-seconds) MAX_SECONDS="$2"; shift 2 ;;
-    --output-base) OUTPUT_BASE="$2"; shift 2 ;;
     --extra-args)  EXTRA_BAZEL_ARGS="$2"; shift 2 ;;
     --json)        JSON_OUT="$2"; shift 2 ;;
     -h|--help)     usage; exit 0 ;;
@@ -48,12 +48,25 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ -z "$BAZEL_CONFIG" ]]; then
+  if [[ "$MODE" == "host" ]]; then
+    BAZEL_CONFIG="host"
+  else
+    BAZEL_CONFIG="fuchsia_sdk"
+  fi
+fi
+
 if [[ -z "$TARGET" ]]; then
   if [[ "$MODE" == "host" ]]; then
-    TARGET="//build/bazel/examples/hello_cpp:hello_cpp"
+    TARGET="//build/bazel/examples/hello_no_sdk:hello_no_sdk"
   else
-    TARGET="//products/workbench:workbench_eng.x64"
+    TARGET="//build/bazel/examples/hello_fuchsia_cpp:pkg"
   fi
+fi
+
+PLATFORM_FLAG=""
+if [[ "$MODE" == "platform" && "$EXTRA_BAZEL_ARGS" != *"--platforms="* ]]; then
+  PLATFORM_FLAG="--platforms=//build/bazel/platforms:fuchsia_sdk_x64"
 fi
 
 [[ -d "$FUCHSIA_DIR" ]] || { echo "Fuchsia dir not found: $FUCHSIA_DIR" >&2; exit 1; }
@@ -61,50 +74,46 @@ FX_BIN="$FUCHSIA_DIR/.jiri_root/bin/fx"
 [[ -x "$FX_BIN" ]] || FX_BIN="$(command -v fx || true)"
 [[ -n "$FX_BIN" ]] || { echo "fx not found in $FUCHSIA_DIR or PATH" >&2; exit 1; }
 
-if [[ -z "$OUTPUT_BASE" ]]; then
-  OUTPUT_BASE="$FUCHSIA_DIR/out/bench-bazel-${MODE}-$$"
-fi
-mkdir -p "$OUTPUT_BASE"
+NONCE="bench_${MODE}_$(date +%s)_$$"
+echo "=== Cold Bazel Slice (mode=$MODE, config=$BAZEL_CONFIG, target=$TARGET, jobs=$JOBS, cap=${MAX_ACTIONS} acts / ${MAX_SECONDS}s) ==="
 
-cleanup() {
-  rm -rf "$OUTPUT_BASE"
-}
-trap cleanup EXIT
-
-echo "=== Cold Bazel Slice (mode=$MODE, target=$TARGET, jobs=$JOBS, cap=${MAX_ACTIONS} acts / ${MAX_SECONDS}s) ==="
-
-python3 - "$FUCHSIA_DIR" "$FX_BIN" "$OUTPUT_BASE" "$TARGET" "$MODE" "$JOBS" "$MAX_ACTIONS" "$MAX_SECONDS" "$EXTRA_BAZEL_ARGS" "$JSON_OUT" <<'PY'
+python3 - "$FUCHSIA_DIR" "$FX_BIN" "$BAZEL_CONFIG" "$PLATFORM_FLAG" "$NONCE" "$TARGET" "$MODE" "$JOBS" "$MAX_ACTIONS" "$MAX_SECONDS" "$EXTRA_BAZEL_ARGS" "$JSON_OUT" <<'PY'
 import json, os, re, select, signal, shlex, subprocess, sys, time
 
-(fuchsia_dir, fx_bin, output_base, target, mode, jobs_s,
- max_actions_s, max_seconds_s, extra_args, json_out) = sys.argv[1:11]
+(fuchsia_dir, fx_bin, bazel_config, platform_flag, nonce, target, mode, jobs_s,
+ max_actions_s, max_seconds_s, extra_args, json_out) = sys.argv[1:13]
 jobs = int(jobs_s)
 max_actions = int(max_actions_s)
 max_seconds = int(max_seconds_s)
 
 cmd = [
-    fx_bin, "bazel",
-    f"--output_base={output_base}",
-    "build",
+    fx_bin, "bazel", "build",
+    f"--config={bazel_config}",
     f"--jobs={jobs}",
+    f"--action_env=SELFHOST_BENCH_NONCE={nonce}",
     "--noshow_loading_progress",
     "--ui_event_filters=+info,+stdout,+stderr",
     "--color=no",
     "--curses=no",
 ]
+if platform_flag:
+    cmd.append(platform_flag)
 if extra_args.strip():
     cmd.extend(shlex.split(extra_args))
 cmd.append(target)
 
 # Match Bazel progress lines like: [142 / 3,456] Compiling ...
 prog_re = re.compile(r"\[\s*([\d,]+)\s*/\s*([\d,]+)\s*\]")
-# Match Bazel final summary: INFO: Elapsed time: ..., Critical Path: ...
-# and: INFO: 123 processes: ...
-proc_re = re.compile(r"INFO:\s+(\d+)\s+processes?:")
+# Match Bazel final summary: INFO: 198 processes: 386 action cache hit, 39 internal, 159 processwrapper-sandbox.
+proc_re = re.compile(r"INFO:\s+(\d+)\s+processes?:(.*)")
+spawn_re = re.compile(r"(\d+)\s+(?:processwrapper-sandbox|local|linux-sandbox)")
+elapsed_re = re.compile(r"INFO:\s+Elapsed time:\s*([\d.]+)s")
 
 t0 = time.monotonic()
 exec_t0 = None
 completed = 0
+executed_spawns = 0
+bazel_elapsed_s = None
 total_seen = 0
 capped_reason = None
 exit_code = None
@@ -160,6 +169,8 @@ try:
             idx = min(idxs)
             line = buf[:idx]
             buf = buf[idx + 1:]
+            if "ERROR:" in line:
+                sys.stderr.write(line + "\n")
             m = prog_re.search(line)
             if m:
                 c = int(m.group(1).replace(",", ""))
@@ -176,8 +187,14 @@ try:
             mp = proc_re.search(line)
             if mp:
                 pcount = int(mp.group(1))
-                if pcount > completed:
+                spawns = sum(int(x) for x in spawn_re.findall(mp.group(2)))
+                if spawns > 0:
+                    executed_spawns = spawns
+                elif pcount > completed:
                     completed = pcount
+            me = elapsed_re.search(line)
+            if me:
+                bazel_elapsed_s = float(me.group(1))
         if capped_reason:
             break
     if proc.poll() is None:
@@ -188,18 +205,20 @@ finally:
         stop_proc("cleanup")
 
 elapsed = time.monotonic() - t0
-exec_elapsed = (time.monotonic() - exec_t0) if exec_t0 is not None else elapsed
-aps_wall = completed / elapsed if elapsed > 0 else 0.0
-aps_exec = completed / exec_elapsed if exec_elapsed > 0 else 0.0
+eff_elapsed = bazel_elapsed_s if bazel_elapsed_s is not None else elapsed
+eff_actions = executed_spawns if executed_spawns > 0 else completed
+exec_elapsed = (time.monotonic() - exec_t0) if exec_t0 is not None else eff_elapsed
+aps_wall = eff_actions / eff_elapsed if eff_elapsed > 0 else 0.0
+aps_exec = eff_actions / exec_elapsed if exec_elapsed > 0 else 0.0
 
 result = {
     "benchmark": f"bazel_slice_{mode}",
     "mode": mode,
     "target": target,
     "jobs": jobs,
-    "actions_completed": completed,
+    "actions_completed": eff_actions,
     "actions_total_seen": total_seen,
-    "elapsed_s": round(elapsed, 3),
+    "elapsed_s": round(eff_elapsed, 3),
     "exec_elapsed_s": round(exec_elapsed, 3),
     "actions_per_sec": round(aps_wall, 4),
     "exec_actions_per_sec": round(aps_exec, 4),

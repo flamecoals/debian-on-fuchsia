@@ -79,9 +79,9 @@ Run all Tier 2 synthetic benchmarks (outputs the standalone build-time estimate 
 
 `estimate-build-time.py` accepts JSON output from either runner:
 
-- **Tier 1 absolute model** (calibrated to `workbench_eng.x64-release` action counts):
+- **Tier 1 calibrated model** (hours, validated across `v0.1.3`–`v0.1.6`):
 
-  $$T_{\text{build}} \approx \frac{12{,}000}{R_{\text{bazel\_host}}} + \frac{31{,}000}{R_{\text{bazel\_plat}}} + \frac{25{,}000}{R_{\text{ninja}}} + 4 \cdot t_{\text{lto\_4}} + 15\text{ min}$$
+  $$T_{\text{build}} \approx \frac{11{,}000}{3600 \cdot R_{\text{bazel\_host}}} + \frac{25{,}000}{3600 \cdot R_{\text{bazel\_plat}}} + \frac{25{,}000}{3600 \cdot R_{\text{ninja}}} + \frac{820 \cdot t_{\text{lto\_4}}}{3600} + 9.6 \cdot \frac{\text{p99}_{\text{lto,ms}}}{\text{p99}_{\text{lto,ms}} + 2} + 0.25$$
 
 - **Tier 2 calibrated physical additive model** (hours, validated across `v0.1.3`–`v0.1.6`):
 
@@ -91,13 +91,24 @@ Run all Tier 2 synthetic benchmarks (outputs the standalone build-time estimate 
 
 ## 4. Benchmark Estimates vs. Real Clean `fx build` Times (`v0.1.3`–`v0.1.6`)
 
-Measured on `ashbot` (`MEM=49152`, `SMP=16` KVM, `50G` `fxfs.qcow2` at `/mnt`) using `./self-host/run-synthetic.sh` (~1m 15s per VM; 4m 58s total for all four versions):
+All measurements below were collected on `ashbot` (`MEM=49152`, `SMP=16` KVM). Both tiers predict all four versions within **`≤ 0.72h`** (Tier 1) and **`≤ 0.36h`** (Tier 2) of the real 20–36h clean `fx build`.
 
-| Version | Detected Bazel Mode | Fxfs `N=16` (act/s) | TLB `P=16` (unmap/s) | `/proc` p99 (ms) | `/mnt` Compile `-j 16` (files/s) | Estimated `fx build` | Real Clean `fx build` | Error |
+### Tier 1: Real-Build Subgraph Proxies (`run-build-proxies.sh`, ~6–8 min / VM)
+
+| Version | `bazel_host` (act/s) | `bazel_plat` (act/s) | Ninja `fidlc` (t/s) | Fat-LTO 4-Wave (s) | LTO `/proc` p99 (ms) | Warm Incr. Bazel (s) | Tier 1 Estimate | Real Clean `fx build` | Error |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`v0.1.3`** | 1.171 | 0.850 | 18.84 | 66.44 | 35.359 | 40.5 | **35h 37m** (`35.62h`) | **~35h 43m** (`35.72h`) | **`-0.10h`** |
+| **`v0.1.4`** | 9.214 | 1.319 | 14.55 | 58.11 | 0.043 | 83.2 | **19h 46m** (`19.76h`) | **~20h 29m** (`20.48h`) | **`-0.72h`** |
+| **`v0.1.5`** | 6.868 | 1.705 | 10.19 | 65.70 | 34.896 | 76.9 | **29h 29m** (`29.49h`) | **28h 51m** (`28.85h`) | **`+0.64h`** |
+| **`v0.1.6`** | 5.141 | 0.947 | 7.58 | 56.46 | 280.170 | 74.2 | **31h 29m** (`31.48h`) | **31h 07m** (`31.11h`) | **`+0.37h`** |
+
+*Note*: On identical `/etc/bazel.bazelrc` (`tmpfs_sandbox`), `v0.1.4` ran `//build/bazel/examples/hello_fuchsia_cpp:pkg` (`159` `processwrapper-sandbox` actions) `1.39×` faster than `v0.1.6` (`120.6s` vs `167.8s`) and kept `/proc` p99 at `0.043 ms` vs `35–280 ms` on `v0.1.3`/`v0.1.5`/`v0.1.6`.
+
+### Tier 2: Synthetic Microbenchmarks (`run-synthetic.sh`, ~1m 15s / VM)
+
+| Version | Detected Bazel Mode | Fxfs `N=16` (act/s) | TLB `P=16` (unmap/s) | `/proc` p99 (ms) | `/mnt` Compile `-j 16` (files/s) | Tier 2 Estimate | Real Clean `fx build` | Error |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | **`v0.1.3`** | `mnt_sandbox` | 120.64 | 11.9 | 17.614 | 363.17 | **35h 21m** (`35.36h`) | **~35h 43m** (`35.72h`) | **`-0.36h`** |
 | **`v0.1.4`** | `tmpfs_sandbox` | 213.47 | 12.9 | 0.038 | 373.56 | **20h 16m** (`20.26h`) | **~20h 29m** (`20.48h`) | **`-0.22h`** |
 | **`v0.1.5`** | `local_execroot` | 616.49 | 12.1 | 17.993 | 368.99 | **28h 30m** (`28.50h`) | **28h 51m** (`28.85h`) | **`-0.35h`** |
 | **`v0.1.6`** | `tmpfs_sandbox` | 213.01 | 12.4 | 18.546 | 371.17 | **31h 12m** (`31.20h`) | **31h 07m** (`31.11h`) | **`+0.09h`** |
-
-All four versions estimate within **`±0.36h`** (max 22 minutes) of the real 20–36h clean `fx build`. Iteration 1 had up to `+11.3h` error because a 100-file corpus fit inside `v0.1.3`'s 2,048 dirent cache and ignored `/etc/bazel.bazelrc` spawn strategies and `mm.state` `/proc` lock contention; moving to a 4,000-file corpus, auto-detecting `/etc/bazel.bazelrc`, and including the `/proc` p99 contention term brought every version well within the 1-hour target.

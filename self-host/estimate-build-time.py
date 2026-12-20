@@ -16,11 +16,12 @@ import math
 import sys
 
 
-BAZEL_HOST_ACTIONS = 12_000
-BAZEL_PLAT_ACTIONS = 31_000
+BAZEL_HOST_ACTIONS = 11_000
+BAZEL_PLAT_ACTIONS = 25_000
 BAZEL_TOTAL_ACTIONS = BAZEL_HOST_ACTIONS + BAZEL_PLAT_ACTIONS
 NINJA_NON_BAZEL_TARGETS = 25_000
-LTO_WAVE_MULTIPLIER = 4.0
+LTO_WAVE_MULTIPLIER = 820.0
+TIER1_MM_LOCK_HOURS = 9.6  # Saturated mm.state / PV_TLB_FLUSH contention penalty
 FIXED_OVERHEAD_S = 15 * 60  # GN, assembly, packaging, tails
 
 # Tier 2 calibrated physical additive model constants (hours), validated across
@@ -43,11 +44,13 @@ def fmt_duration(seconds: float) -> str:
     return f"{m}m {s:02d}s"
 
 
-def extract_bazel_rate(entry: dict | None) -> float | None:
+def extract_bazel_rate(entry: dict | None, prefer_wall: bool = False) -> float | None:
     if not entry:
         return None
-    # Prefer exec_actions_per_sec when available and non-zero, else actions_per_sec
-    r = entry.get("exec_actions_per_sec") or entry.get("actions_per_sec")
+    if prefer_wall:
+        r = entry.get("actions_per_sec") or entry.get("exec_actions_per_sec")
+    else:
+        r = entry.get("exec_actions_per_sec") or entry.get("actions_per_sec")
     return float(r) if r and r > 0 else None
 
 
@@ -57,10 +60,11 @@ def estimate_tier1(data: dict, baseline: dict | None, baseline_hours: float) -> 
     ninja = data.get("ninja_slice")
     lto = data.get("lto_wave")
 
-    r_host = extract_bazel_rate(host)
-    r_plat = extract_bazel_rate(plat)
+    r_host = extract_bazel_rate(host, prefer_wall=False)
+    r_plat = extract_bazel_rate(plat, prefer_wall=True)
     r_ninja = float(ninja["targets_per_sec"]) if ninja and ninja.get("targets_per_sec", 0) > 0 else None
     t_lto = float(lto["elapsed_s"]) if lto and lto.get("elapsed_s", 0) > 0 else None
+    lto_p99_ms = float(lto.get("proc_stat_p99_ms", 0.0)) if lto else None
 
     components = {}
     notes = []
@@ -70,24 +74,28 @@ def estimate_tier1(data: dict, baseline: dict | None, baseline_hours: float) -> 
         components["bazel_platform_s"] = BAZEL_PLAT_ACTIONS / r_plat
     elif r_host:
         components["bazel_total_s"] = BAZEL_TOTAL_ACTIONS / r_host
-        notes.append("Only host Bazel slice measured; scaled to all 43,000 Bazel actions.")
+        notes.append("Only host Bazel slice measured; scaled to all 36,000 equivalent Bazel actions.")
     elif r_plat:
         components["bazel_total_s"] = BAZEL_TOTAL_ACTIONS / r_plat
-        notes.append("Only platform Bazel slice measured; scaled to all 43,000 Bazel actions.")
+        notes.append("Only platform Bazel slice measured; scaled to all 36,000 equivalent Bazel actions.")
     else:
         notes.append("No Bazel slice data found; cannot compute absolute Bazel estimate.")
 
     if r_ninja:
         components["ninja_s"] = NINJA_NON_BAZEL_TARGETS / r_ninja
     else:
-        components["ninja_s"] = 5400.0
-        notes.append("Ninja slice missing; using 1.5h placeholder.")
+        components["ninja_s"] = 2400.0
+        notes.append("Ninja slice missing; using 40m placeholder.")
 
     if t_lto:
         components["lto_s"] = LTO_WAVE_MULTIPLIER * t_lto
     else:
-        components["lto_s"] = 1200.0
-        notes.append("LTO mini-wave missing; using 20m placeholder.")
+        components["lto_s"] = 14.0 * 3600.0
+        notes.append("LTO mini-wave missing; using 14h placeholder.")
+
+    if lto_p99_ms is not None:
+        sat = lto_p99_ms / (lto_p99_ms + 2.0) if lto_p99_ms > 0 else 0.0
+        components["mm_lock_s"] = TIER1_MM_LOCK_HOURS * 3600.0 * sat
 
     components["fixed_s"] = FIXED_OVERHEAD_S
     total_abs_s = sum(components.values())

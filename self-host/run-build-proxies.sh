@@ -6,10 +6,10 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FUCHSIA_DIR="${FUCHSIA_DIR:-/mnt/fuchsia}"
 JOBS=16
-MAX_ACTIONS=150
+MAX_ACTIONS=2000
 MAX_SECONDS=240
-BAZEL_HOST_TARGET="//build/bazel/examples/hello_cpp:hello_cpp"
-BAZEL_PLAT_TARGET="//products/workbench:workbench_eng.x64"
+BAZEL_HOST_TARGET="//build/bazel/examples/hello_no_sdk:hello_no_sdk"
+BAZEL_PLAT_TARGET="//build/bazel/examples/hello_fuchsia_cpp:pkg"
 NINJA_TARGET="host_x64/fidlc"
 LTO_TARGETS="lowpan_ot_driver,setui_service,iquery,grand_swd_binary"
 SKIP_LTO=0
@@ -64,7 +64,38 @@ if [[ -z "$OUT_JSON" ]]; then
   OUT_JSON="/tmp/build-proxies-j${JOBS}-$(date +%Y%m%d-%H%M%S).json"
 fi
 
-# 1a. Cold Bazel host-tools slice
+# Run in dependency-safe order so cleaning a tool target (like fidlc) does not
+# invalidate incremental Bazel or the fat-LTO mini-wave.
+
+# 1. Warm incremental product_bundle_eng.x64 Bazel step
+if [[ "$SKIP_INCREMENTAL" -eq 0 && -f "$FUCHSIA_DIR/local/debian_x64.tar" ]]; then
+  "$HERE/bench_incremental_bazel.sh" \
+    --fuchsia-dir "$FUCHSIA_DIR" \
+    --runs 1 \
+    --json "$STAGE_DIR/incremental_bazel.json"
+  echo ""
+fi
+
+# 2. Fat-LTO rustc_binary mini-wave (cleans only 4 leaf binaries)
+if [[ "$SKIP_LTO" -eq 0 ]]; then
+  "$HERE/bench_lto_wave.sh" \
+    --fuchsia-dir "$FUCHSIA_DIR" \
+    --targets "$LTO_TARGETS" \
+    --jobs "$JOBS" \
+    --json "$STAGE_DIR/lto_wave.json"
+  echo ""
+fi
+
+# 3. Clean Ninja C++/FIDL slice (runs after LTO & incremental Bazel)
+"$HERE/bench_ninja_slice.sh" \
+  --fuchsia-dir "$FUCHSIA_DIR" \
+  --target "$NINJA_TARGET" \
+  --jobs "$JOBS" \
+  --json "$STAGE_DIR/ninja_slice.json"
+
+echo ""
+
+# 4a. Cold Bazel host-tools slice (isolated --output_base)
 "$HERE/bench_bazel_slice.sh" \
   --fuchsia-dir "$FUCHSIA_DIR" \
   --mode host \
@@ -76,7 +107,7 @@ fi
 
 echo ""
 
-# 1b. Cold Bazel platform/product slice
+# 4b. Cold Bazel platform/product slice (isolated --output_base)
 "$HERE/bench_bazel_slice.sh" \
   --fuchsia-dir "$FUCHSIA_DIR" \
   --mode platform \
@@ -85,36 +116,6 @@ echo ""
   --max-actions "$MAX_ACTIONS" \
   --max-seconds "$MAX_SECONDS" \
   --json "$STAGE_DIR/bazel_platform.json"
-
-echo ""
-
-# 2. Clean Ninja C++/FIDL slice
-"$HERE/bench_ninja_slice.sh" \
-  --fuchsia-dir "$FUCHSIA_DIR" \
-  --target "$NINJA_TARGET" \
-  --jobs "$JOBS" \
-  --json "$STAGE_DIR/ninja_slice.json"
-
-echo ""
-
-# 3. Fat-LTO rustc_binary mini-wave
-if [[ "$SKIP_LTO" -eq 0 ]]; then
-  "$HERE/bench_lto_wave.sh" \
-    --fuchsia-dir "$FUCHSIA_DIR" \
-    --targets "$LTO_TARGETS" \
-    --jobs "$JOBS" \
-    --json "$STAGE_DIR/lto_wave.json"
-  echo ""
-fi
-
-# 4. Warm incremental product_bundle_eng.x64 Bazel step
-if [[ "$SKIP_INCREMENTAL" -eq 0 && -f "$FUCHSIA_DIR/local/debian_x64.tar" ]]; then
-  "$HERE/bench_incremental_bazel.sh" \
-    --fuchsia-dir "$FUCHSIA_DIR" \
-    --runs 1 \
-    --json "$STAGE_DIR/incremental_bazel.json"
-  echo ""
-fi
 
 # Combine into a single JSON
 python3 - "$STAGE_DIR" "$OUT_JSON" "$JOBS" <<'PY'
