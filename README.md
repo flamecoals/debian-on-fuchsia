@@ -79,4 +79,4 @@ emulator bundle, start it with `SSH_PORT=2222` (see
 plus the Debian rootfs) from source inside the VM. Click the chart below for the
 full [Self-Hosted Fuchsia Build & Proxy Benchmarks](self-host/README.md):
 
-[![Self-hosted clean fx build time by version compared to native Linux](docs/self-hosted-build-times.svg)](self-host/README.md)
+[![Self-hosted clean fx build time by version compared to Debian 12 KVM](docs/self-hosted-build-times.svg)](self-host/README.md)

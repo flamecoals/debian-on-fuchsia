@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 435" width="820" height="435" role="img" aria-label="Self-hosted clean fx build time by version compared to native Linux">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 435" width="820" height="435" role="img" aria-label="Self-hosted clean fx build time by version compared to Debian 12 KVM">
   <defs>
     <style>
       .bg { fill: #ffffff; stroke: #d0d7de; stroke-width: 1; }
@@ -24,14 +24,14 @@
 
   <!-- Header -->
   <text class="title" x="36" y="34">Self-Hosted Clean fx build Time (workbench_eng.x64-release)</text>
-  <text class="subtitle" x="36" y="54">In-VM (16 vCPUs KVM, 48 GiB RAM) vs. Native Linux (32 threads) on AMD Ryzen 9 9950X</text>
+  <text class="subtitle" x="36" y="54">debian-on-fuchsia vs. Linux Debian 12 — both 16 vCPUs KVM, 48 GiB RAM on AMD Ryzen 9 9950X</text>
 
   <!-- Legend row -->
   <rect x="36" y="72" width="12" height="12" rx="2" fill="#0969da"/>
   <text class="subtitle" x="54" y="82">Self-hosted in-VM clean build</text>
-  <rect class="ref-pill" x="538" y="66" width="242" height="24" rx="12" ry="12"/>
-  <line class="ref-line" x1="550" y1="78" x2="572" y2="78"/>
-  <text class="ref-text" x="580" y="82">Native Linux: 32m 54s (0.55h)</text>
+  <rect class="ref-pill" x="514" y="66" width="266" height="24" rx="12" ry="12"/>
+  <line class="ref-line" x1="526" y1="78" x2="548" y2="78"/>
+  <text class="ref-text" x="556" y="82">Debian 12 KVM: 40m 33s (0.68h)</text>
 
   <!-- Plot area: x=90..740 (width=650), y=105..345 (height=240 => 6px per hour, 0h=345, 40h=105) -->
   <!-- Horizontal gridlines & Y ticks -->
@@ -83,9 +83,9 @@
   <text class="x-date" x="655" y="381" text-anchor="middle">2026-12-16</text>
   <text class="x-sub" x="655" y="396" text-anchor="middle">tmpfs + highmem=4</text>
 
-  <!-- Native Linux horizontal reference line: 32m 54s = 0.55h => y = 345 - 3.3 = 341.7 -->
-  <line class="ref-line" x1="90" y1="341.7" x2="740" y2="341.7"/>
-  <text class="ref-tick" x="746" y="345">0.55h</text>
+  <!-- Debian 12 KVM horizontal reference line: 40m 33s = 0.68h => y = 345 - 4.1 = 340.9 -->
+  <line class="ref-line" x1="90" y1="340.9" x2="740" y2="340.9"/>
+  <text class="ref-tick" x="746" y="344">0.68h</text>
 
   <!-- Footer note -->
   <text class="subtitle" x="36" y="422">Click chart for full methodology, incremental timings, and bottleneck analysis.</text>

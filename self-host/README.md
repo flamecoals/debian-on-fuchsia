@@ -4,25 +4,25 @@ End-to-end timings, version learnings, and fast (<5-minute) proxy benchmarks for
 
 All measurements below were taken on the same host (`ashbot`: AMD Ryzen 9 9950X, 16C/32T, 60.5 GiB RAM, NVMe, Linux + KVM) with the same outer VM sizing (`MEM=49152`, `SMP=16` KVM, `500G` `fxfs.qcow2` mounted at `/mnt` via `remotefs:/data/persist`).
 
-![Self-hosted clean fx build time by version compared to native Linux](../docs/self-hosted-build-times.svg)
+![Self-hosted clean fx build time by version compared to Debian 12 KVM](../docs/self-hosted-build-times.svg)
 
 ---
 
-## 1. Performance Comparison: Inside VM (`v0.1.3`–`v0.1.6`) vs Outside VM
+## 1. Performance Comparison: Inside `debian-on-fuchsia` (`v0.1.3`–`v0.1.6`) vs. Debian 12 KVM
 
-| Stage / Workload | Outside VM (Native Linux, 32 threads) | Inside VM `v0.1.3` (16 vCPUs KVM) | Inside VM `v0.1.4` (16 vCPUs KVM) | Inside VM `v0.1.5` (16 vCPUs KVM) | Inside VM `v0.1.6` (16 vCPUs KVM) | Notes |
+| Stage / Workload | Debian 12 KVM (16 vCPUs, 48 GiB) | Inside VM `v0.1.3` (16 vCPUs KVM) | Inside VM `v0.1.4` (16 vCPUs KVM) | Inside VM `v0.1.5` (16 vCPUs KVM) | Inside VM `v0.1.6` (16 vCPUs KVM) | Notes |
 |---|---:|---:|---:|---:|---:|---|
-| `jiri update` checkout (`-j=6`, 41 GiB, 127 CIPD pkgs) | 37m 18s | **37m 02s** (2,222s) | **37m 11s** (2,231s) | **37m 10s** (2,230s) | **37m 19s** (2,239s) | Network-bound; Fxfs unzip peaked at 300–447 MB/s |
+| `jiri update` checkout (`-j=6`, 41 GiB, 127 CIPD pkgs) | ~37m | **37m 02s** (2,222s) | **37m 11s** (2,231s) | **37m 10s** (2,230s) | **37m 19s** (2,239s) | Network-bound; Fxfs unzip peaked at 300–447 MB/s |
 | `git am` (15 → 23 → 22 patches) | ~4s | **4s** | **5s** | **5s** | **5s** | Instantaneous |
-| `rootfs/build-rootfs.sh` (`mmdebstrap`, 786 MiB) | 1m 11s | **49s** | **50s** | **50s** | **49s** | Runs in RAM-backed `/tmp` (`tmpfs`) + network-bound apt |
-| `fx set` (GN generation) | ~15–20s | **34s** | **34s** | **31s** | **34s** | Single-process GN on 16 vCPUs |
-| `fx build` (`workbench_eng.x64-release`, full cold build) | **32m 54s** | **~35h 43m** active (`~65×`) | **~20h 29m** active (`~37×`) | **28h 51m** cumulative (`~53×`) | **31h 07m** unattended (`~57×`) | `v0.1.5`/`v0.1.6`: zero manual `-j` throttling |
-| Peak RAM during `fx build` | 37.0 GiB | **31.2 GiB** (`32,707,712 KiB`) | **29.2 GiB** (`30,642,608 KiB`) | **29.7 GiB** (`31,091,076 KiB`) | **24.5 GiB** (`25,666,304 KiB`) | 0 B swap used in VM (47 GiB guest RAM) |
-| Peak disk usage (`/mnt/fuchsia`) | ~130 GiB | **135 GiB** | **136 GiB** | **133 GiB** | **135 GiB** | 500 GiB `fxfs.qcow2` (27% used) |
-| Incremental `product_bundle_eng.x64` Bazel step | 21.3s | **77.2s** (`3.6×`) | **37.6s** (`1.8×`) | **20.3s** (`0.95×`) | **37.4s** (`1.8×`) | Bazel elapsed time (`v0.1.6` first run `37.4s`, `97.2s` total `fx build`) |
-| `export-qemu-zip.sh` (378 MiB zip) | 7s | **10s** | **11s** | **10s** | **11s** | Sequential read/zip on Fxfs |
-| Boot to SSH / desktop (x64 KVM) | 7s | — | **4s** (SSH) | **4s** (SSH) | **3s** (SSH) | Outer VM on host KVM (QEMU 10.0.13) |
-| Boot to SSH / desktop (x64 TCG) | 15s | **39s** (nested TCG) | **38s** (nested TCG) | **43s** (nested TCG) | **74s** (nested TCG) | Self-hosted inner VM under QEMU 7.2 single-thread TCG + Chocolate Doom verified |
+| `rootfs/build-rootfs.sh` (`mmdebstrap`, 786 MiB) | **41s** | **49s** | **50s** | **50s** | **49s** | Runs in RAM-backed `/tmp` (`tmpfs`) + network-bound apt |
+| `fx set` (GN generation) | **12s** | **34s** | **34s** | **31s** | **34s** | Single-process GN on 16 vCPUs |
+| `fx build` (`workbench_eng.x64-release`, full cold build) | **40m 33s** (`0.68h`) | **~35h 43m** active (`~53×`) | **~20h 29m** active (`~30×`) | **28h 51m** cumulative (`~43×`) | **31h 07m** unattended (`~46×`) | `v0.1.5`/`v0.1.6`: zero manual `-j` throttling |
+| Peak RAM during `fx build` | **28.4 GiB** (`29,748,320 KiB`) | **31.2 GiB** (`32,707,712 KiB`) | **29.2 GiB** (`30,642,608 KiB`) | **29.7 GiB** (`31,091,076 KiB`) | **24.5 GiB** (`25,666,304 KiB`) | 0 B swap used in all VMs (48 GiB guest RAM) |
+| Peak disk usage (`/mnt/fuchsia`) | **136 GiB** | **135 GiB** | **136 GiB** | **133 GiB** | **135 GiB** | 500 GiB `qcow2` (27% used) |
+| Incremental `product_bundle_eng.x64` Bazel step | **26.9s** *(fx: 54.4s)* | **77.2s** (`2.9×`) | **37.6s** (`1.4×`) | **20.3s** (`0.75×`) | **37.4s** (`1.4×`) | Bazel elapsed time (`bench_incremental_bazel.sh`) |
+| `export-qemu-zip.sh` (378 MiB zip) | **7s** | **10s** | **11s** | **10s** | **11s** | Sequential read/zip on `/mnt` |
+| Boot to SSH / desktop (x64 KVM) | **6s** (SSH) | — | **4s** (SSH) | **4s** (SSH) | **3s** (SSH) | Outer VM on host KVM (QEMU 10.0.13) |
+| Boot to SSH / desktop (x64 TCG) | — | **39s** (nested TCG) | **38s** (nested TCG) | **43s** (nested TCG) | **74s** (nested TCG) | Self-hosted inner VM under QEMU 7.2 single-thread TCG + Chocolate Doom verified |
 
 ---
 
@@ -101,11 +101,11 @@ All measurements below were collected on `ashbot` (`MEM=49152`, `SMP=16` KVM). B
 | **`v0.1.4`** | 9.214 | 1.319 | 14.55 | 58.11 | 0.043 | 83.2 | **19h 46m** (`19.76h`) | **~20h 29m** (`20.48h`) | **`-0.72h`** |
 | **`v0.1.5`** | 6.868 | 1.705 | 10.19 | 65.70 | 34.896 | 76.9 | **29h 29m** (`29.49h`) | **28h 51m** (`28.85h`) | **`+0.64h`** |
 | **`v0.1.6`** | 5.141 | 0.947 | 7.58 | 56.46 | 280.170 | 74.2 | **31h 29m** (`31.48h`) | **31h 07m** (`31.11h`) | **`+0.37h`** |
-| **Debian 12 KVM** *(Linux ref, 16 vCPU)* | 1.187† | **15.017** | **52.95** | **33.71** *(9.4 GiB)* | **0.031** | **26.9** | **11h 18m** (`11.30h`)\* | — | — |
+| **Debian 12 KVM** *(Linux ref, 16 vCPU)* | 1.187† | **15.017** | **52.95** | **33.71** *(9.4 GiB)* | **0.031** | **26.9** | **11h 18m** (`11.30h`)\* | **40m 33s** (`0.68h`) | — |
 
 *Notes*:
 - On identical `/etc/bazel.bazelrc` (`tmpfs_sandbox`), `v0.1.4` ran `//build/bazel/examples/hello_fuchsia_cpp:pkg` (`159` `processwrapper-sandbox` actions) `1.39×` faster than `v0.1.6` (`120.6s` vs `167.8s`) and kept `/proc` p99 at `0.043 ms` vs `35–280 ms` on `v0.1.3`/`v0.1.5`/`v0.1.6`.
-- `Debian 12 KVM` ran on identical `ashbot` VM specs (`SMP=16`, `MEM=49152`, `virtio-blk` ext4 `/mnt`, `tmpfs` `/tmp`, identical `/mnt/fuchsia` and `/etc/bazel.bazelrc`). `v0.1.6` is **15.9× slower** on `bazel_plat`, **7.0× slower** on Ninja `fidlc`, **1.7× slower** on 4-target fat-LTO (`+5.3 GiB` RAM), **9,038× slower** on `/proc` p99, and **2.8× slower** on warm incremental Bazel. *(The Tier 1 model's `11.30h` on Linux reflects Fuchsia-calibrated wave weights; actual clean `fx build` on 16-vCPU Linux KVM is ~1–2h.)*
+- `Debian 12 KVM` ran on identical `ashbot` VM specs (`SMP=16`, `MEM=49152`, `virtio-blk` ext4 `/mnt`, `tmpfs` `/tmp`, identical `/mnt/fuchsia` and `/etc/bazel.bazelrc`). `v0.1.6` is **15.9× slower** on `bazel_plat`, **7.0× slower** on Ninja `fidlc`, **1.7× slower** on 4-target fat-LTO (`+5.3 GiB` RAM), **9,038× slower** on `/proc` p99, and **2.8× slower** on warm incremental Bazel. *(The Tier 1 model's `11.30h` on Linux reflects Fuchsia-calibrated wave weights; actual measured clean `fx build` on Debian 12 KVM is **40m 33s / 0.68h**.)*
 
 ### Tier 2: Synthetic Microbenchmarks (`run-synthetic.sh`, ~1m 15s / VM)
 
@@ -115,7 +115,7 @@ All measurements below were collected on `ashbot` (`MEM=49152`, `SMP=16` KVM). B
 | **`v0.1.4`** | `tmpfs_sandbox` | 213.47 | 12.9 | 0.038 | 373.56 | **20h 16m** (`20.26h`) | **~20h 29m** (`20.48h`) | **`-0.22h`** |
 | **`v0.1.5`** | `local_execroot` | 616.49 | 12.1 | 17.993 | 368.99 | **28h 30m** (`28.50h`) | **28h 51m** (`28.85h`) | **`-0.35h`** |
 | **`v0.1.6`** | `tmpfs_sandbox` | 213.01 | 12.4 | 18.546 | 371.17 | **31h 12m** (`31.20h`) | **31h 07m** (`31.11h`) | **`+0.09h`** |
-| **Debian 12 KVM** *(Linux ref, 16 vCPU)* | `tmpfs_sandbox` | **393.00** *(ext4)* | **1,551.6** | **0.152** | **604.05** | **3h 47m** (`3.78h`) | — | — |
+| **Debian 12 KVM** *(Linux ref, 16 vCPU)* | `tmpfs_sandbox` | **393.00** *(ext4)* | **1,551.6** | **0.152** | **604.05** | **3h 47m** (`3.78h`) | **40m 33s** (`0.68h`) | — |
 
 *Comparison vs Linux KVM (`v0.1.6` ÷ Linux)*: Metadata storm (`tmpfs_sandbox`) **1.8× slower**, TLB `mmap/munmap` (`P=16`) **125× slower**, `/proc` p99 **122× slower**, `/mnt` C compile **1.6× slower**, overall Tier 2 estimate **8.3× slower**.
 
@@ -173,7 +173,7 @@ Reference **Debian 12 (`bookworm`) KVM** ran on identical `ashbot` VM specs (`16
 | `stack-full-j8` | `v0.1.6` + `#1,#2,#3a,#4,#5,#6,#7,#8,#11,#13` (`-j 8`) | 21.57h† | 1.00 | 21.11 | 57.1 | 0.059ms | 40.9 | **8.84h** | `549.4` / `294.5` |
 | **`final-rec-j8`** | **Keep `0022`, drop `0020`/`0021`, add `#1,#2,#3a,#4,#5,#6,#7,#8,#11,#13` (`-j 8`)** | **17.85h† (-13.63h)** | **2.18** | **19.62** | **57.8** | **0.048ms** | **25.5** | 18.45h | `102.0` / `259.8` |
 | `final-rec-j16` | Same as `final-rec-j8` at `-j 16` | 21.10h† (-10.38h) | 1.96 | 9.15 | 68.1 | 0.051ms | 26.3 | 25.52h | `106.4` / `12.4` |
-| **Debian 12 KVM (Linux)** | Native Linux reference (`16 vCPU`, ext4 `/mnt`) | 11.30h *(model)* | **15.02** | **52.95** | **33.7** *(9.4 GiB)* | **0.031ms** | **26.9** | **3.78h** | `393.0` (`tmpfs`) / **`1,551.6`** |
+| **Debian 12 KVM (Linux)** | Linux KVM ref (`16 vCPU`, ext4 `/mnt`, actual **40m 33s**) | 11.30h *(model)* | **15.02** | **52.95** | **33.7** *(9.4 GiB)* | **0.031ms** | **26.9** | **3.78h** | `393.0` (`tmpfs`) / **`1,551.6`** |
 
 ### 5.4 Gap vs. Debian 12 KVM (Linux Reference)
 

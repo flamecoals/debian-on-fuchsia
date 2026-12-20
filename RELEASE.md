@@ -208,7 +208,7 @@ Record timings next to the previous release's.
 **Self-hosted build benchmark (x64, when kernel/Starnix/Bazel/build perf changed)**
 
 Run against `fuchsia-qemu-x64.zip` on a Linux x64 KVM host with >= 60 GiB RAM
-and >= 500 GiB free disk (the same host used for the native Linux baseline):
+and >= 500 GiB free disk (the same host used for the Debian 12 KVM baseline):
 
 1. Unpack `fuchsia-qemu-x64.zip`, resize the persistent Fxfs disk to 500 GiB,
    and boot the outer VM with 48 GiB RAM and 16 vCPUs:
