@@ -1,0 +1,30 @@
+From 198e41a5f04a5c50fd381f8c3e9f50731bc308b4 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Date: Sun, 20 Dec 2026 13:46:39 -0800
+Subject: [PATCH 21/26] [starnix] Mount /mnt with noatime,nosuid in docker
+ containers
+
+Avoids per-read atime metadata write amplification and suid checks on
+persistent Fxfs (/mnt) builds.
+
+Change-Id: I1e3f4246aa3eb81b1ee5818baaba32f16267040c
+---
+ src/starnix/tools/gen_docker_container/src/main.rs | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/starnix/tools/gen_docker_container/src/main.rs b/src/starnix/tools/gen_docker_container/src/main.rs
+index 41939961883..e0d26283fe0 100644
+--- a/src/starnix/tools/gen_docker_container/src/main.rs
++++ b/src/starnix/tools/gen_docker_container/src/main.rs
+@@ -57,7 +57,7 @@ fn main() -> Result<()> {
+         "/proc:proc::nosuid,nodev,noexec,relatime",
+         "/sys:sysfs::nosuid,nodev,noexec,relatime",
+         "/tmp:tmpfs",
+-        "/mnt:remotefs:/data/persist:nodev,relatime,nofail",
++        "/mnt:remotefs:/data/persist:nodev,noatime,nosuid,nofail",
+     ];
+ 
+     let mut features = cmd.features.clone();
+-- 
+2.47.3
+

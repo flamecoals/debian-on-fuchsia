@@ -1,0 +1,35 @@
+From 9958766bee9374370200edd452b2179af9783907 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Date: Sun, 20 Dec 2026 13:46:41 -0800
+Subject: [PATCH 26/26] [build][bazel] Disable unconditional
+ --config=_profiling
+
+Avoids tracing/profile serialization overhead on every Bazel invocation.
+
+Change-Id: I0ce63383ba1ca549036bf66ec7e74a32a367d8d3
+---
+ build/bazel/scripts/generate_invocation_bazelrc.py | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/build/bazel/scripts/generate_invocation_bazelrc.py b/build/bazel/scripts/generate_invocation_bazelrc.py
+index d861ac0a350..6e5415bb621 100755
+--- a/build/bazel/scripts/generate_invocation_bazelrc.py
++++ b/build/bazel/scripts/generate_invocation_bazelrc.py
+@@ -162,10 +162,10 @@ def _log_options_bazelrc(log_dir: Path) -> Iterable[str]:
+     yield f"common --experimental_workspace_rules_log_file={workspace_log}"
+     yield f"common:exec_log --execution_log_compact_file={exec_log}"
+     yield f"common:_profiling --profile={profile_log}"
+-    yield "build --config=_profiling"
+-    yield "aquery --config=_profiling"
+-    yield "cquery --config=_profiling"
+-    yield "vendor --config=_profiling"
++    # disabled: yield "build --config=_profiling"
++    # disabled: yield "aquery --config=_profiling"
++    # disabled: yield "cquery --config=_profiling"
++    # disabled: yield "vendor --config=_profiling"
+ 
+ 
+ def generate_invocation(
+-- 
+2.47.3
+

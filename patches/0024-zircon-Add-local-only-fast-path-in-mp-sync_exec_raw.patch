@@ -1,0 +1,40 @@
+From 3540b49e14c50d96731842fead1a080413e339f6 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Date: Sun, 20 Dec 2026 13:46:40 -0800
+Subject: [PATCH 24/26] [zircon] Add local-only fast path in mp::sync_exec_raw
+
+Skip global IPI lock and cross-CPU signaling when MpIpiTarget::Mask
+targets only the current CPU.
+
+Change-Id: I0378f80663913d254846f01e67eab8063d44f2f8
+---
+ zircon/kernel/kernel/mp.rs | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/zircon/kernel/kernel/mp.rs b/zircon/kernel/kernel/mp.rs
+index e3ea7cb6936..a6c10479d3e 100644
+--- a/zircon/kernel/kernel/mp.rs
++++ b/zircon/kernel/kernel/mp.rs
+@@ -455,6 +455,19 @@ pub unsafe fn sync_exec_raw(
+ 
+     let local_cpu = curr_cpu_num();
+ 
++    if target == MpIpiTarget::Mask && (mask & !cpu_num_to_mask(local_cpu)) == 0 {
++        if (mask & cpu_num_to_mask(local_cpu)) != 0 {
++            let _apd = AutoPreemptDisabler::new();
++            let previous_blocking_disallowed = blocking_disallowed();
++            set_blocking_disallowed(true);
++            unsafe { task(context) };
++            set_blocking_disallowed(previous_blocking_disallowed);
++        }
++        libarch::thread_memory_barrier();
++        arch_interrupt_restore(irqstate);
++        return;
++    }
++
+     // Create tasks to enqueue (we need one per target due to each containing
+     // a linked list node).
+     let sync_context =
+-- 
+2.47.3
+

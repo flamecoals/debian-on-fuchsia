@@ -1,0 +1,29 @@
+From 8d76eb6505c060630aaae9ac20534d64af1f298a Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Date: Sun, 20 Dec 2026 13:46:40 -0800
+Subject: [PATCH 25/26] [build][bazel] Remove unconditional
+ unix_digest_hash_attribute_name
+
+Avoids per-file getxattr/setxattr syscalls on Fxfs/remotefs where
+extended attributes add cross-process FIDL overhead.
+
+Change-Id: I41a9b7a968aac0f3caa4a73c239eb55ba043b303
+---
+ build/bazel/templates/template.bazelrc | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/build/bazel/templates/template.bazelrc b/build/bazel/templates/template.bazelrc
+index 2e71f4f006c..61290007f8b 100644
+--- a/build/bazel/templates/template.bazelrc
++++ b/build/bazel/templates/template.bazelrc
+@@ -118,7 +118,6 @@ common --@rules_fuchsia//fuchsia/flags:fuchsia_release_repository="fuchsia"
+ 
+ # Set the xattr written by the RBE remote wrapper, which can be read by bazel to reduce the time
+ # spent calculating hashes of inputs.
+-startup --unix_digest_hash_attribute_name="user.fuchsia.bazel.digest.sha256"
+ 
+ # Ensure that linked binaries are never stripped. See //build/bazel/debug_symbols/README.md for context.
+ # Also ensure that Go binaries always contain debug symbols, even in non-dbg compilation mode.
+-- 
+2.47.3
+

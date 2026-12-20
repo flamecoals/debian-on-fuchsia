@@ -1,6 +1,8 @@
-# Put Bazel's ephemeral processwrapper-sandbox symlink forests on RAM-backed
-# tmpfs instead of Fxfs (/mnt) so O(inputs) symlink/unlink storms do not cross
-# Starnix -> Fxfs FIDL IPC. Keep Assembly actions local so ffx-product writes
-# product-bundle repositories directly on /mnt (avoids cross-device EIO).
+# Run Bazel actions directly in the execroot instead of creating O(inputs)
+# processwrapper-sandbox symlink forests per action, keeping sandboxing only
+# where required (FuchsiaBoardConfiguration, backed by RAM tmpfs). Keep
+# Assembly actions local so ffx-product writes directly on /mnt.
+build --spawn_strategy=local
+build --strategy=FuchsiaBoardConfiguration=sandboxed
 build --sandbox_base=/tmp/bazel-sandbox
 build --strategy=Assembly=local

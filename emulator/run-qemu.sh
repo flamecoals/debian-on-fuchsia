@@ -107,6 +107,7 @@ if [[ "$arch" == x64 ]]; then
   esac
   machine=(-machine q35,smbios-entry-point-type=32,i8042=off)
   extra=(-device isa-debug-exit,iobase=0xf4,iosize=0x04)
+  cmdline="TERM=dumb kernel.halt-on-panic=true zircon.nodename=fuchsia-debian kernel.x86.disable_spec_mitigations=true"
 else
   # The arm64 `virt` machine as `ffx emu` sets it up: GICv3, and no
   # high-memory PCI ECAM, which Zircon's PCI driver doesn't use.
@@ -121,6 +122,17 @@ else
     *) echo "ACCEL must be kvm, hvf or tcg" >&2; exit 1 ;;
   esac
   extra=()
+  cmdline="TERM=dumb kernel.halt-on-panic=true zircon.nodename=fuchsia-debian"
+fi
+
+# Dedicated IOThread + 64 MiB qcow2 L2 cache (plus io_uring on Linux QEMU >= 8)
+# to avoid main-loop stalls and qcow2 metadata cache thrashing on large disks.
+drive_opts="file=$here/fxfs.qcow2,format=qcow2,if=none,id=vdisk,l2-cache-size=64M"
+if [[ "$(uname -s)" == Linux ]]; then
+  qemu_ver_major="$("$qemu" --version 2>/dev/null | sed -n 's/.*version \([0-9]*\)\..*/\1/p' | head -n1)"
+  if [[ -n "$qemu_ver_major" && "$qemu_ver_major" -ge 8 ]]; then
+    drive_opts+=",aio=io_uring"
+  fi
 fi
 
 # Sound: an Intel HD Audio controller with QEMU's duplex codec, which
@@ -171,9 +183,10 @@ exec "$qemu" \
   -smp "$smp" -m "$mem" \
   -kernel "$shim" \
   -initrd "$here/fuchsia.zbi" \
-  -append "TERM=dumb kernel.halt-on-panic=true zircon.nodename=fuchsia-debian" \
-  -drive file="$here/fxfs.qcow2",format=qcow2,if=none,id=vdisk \
-  -device virtio-blk-pci,drive=vdisk \
+  -append "$cmdline" \
+  -object iothread,id=io0 \
+  -drive "$drive_opts" \
+  -device virtio-blk-pci,drive=vdisk,iothread=io0 \
   -netdev user,id=net0,hostfwd=tcp:127.0.0.1:${ssh_port}-:2222 \
   -device virtio-net-pci,netdev=net0 \
   -vga none -device virtio-gpu-pci,xres=${res%x*},yres=${res#*x},edid=off \
