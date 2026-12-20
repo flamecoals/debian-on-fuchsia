@@ -112,3 +112,64 @@ All measurements below were collected on `ashbot` (`MEM=49152`, `SMP=16` KVM). B
 | **`v0.1.4`** | `tmpfs_sandbox` | 213.47 | 12.9 | 0.038 | 373.56 | **20h 16m** (`20.26h`) | **~20h 29m** (`20.48h`) | **`-0.22h`** |
 | **`v0.1.5`** | `local_execroot` | 616.49 | 12.1 | 17.993 | 368.99 | **28h 30m** (`28.50h`) | **28h 51m** (`28.85h`) | **`-0.35h`** |
 | **`v0.1.6`** | `tmpfs_sandbox` | 213.01 | 12.4 | 18.546 | 371.17 | **31h 12m** (`31.20h`) | **31h 07m** (`31.11h`) | **`+0.09h`** |
+
+---
+
+## 5. Optimization Benchmarks, Post-`v0.1.3` Ablations & Linux KVM Reference
+
+All experiments below were run on `ashbot` (`MEM=49152`, `SMP=16` KVM, fresh CoW overlay of `v0.1.6` per run unless noted).
+
+*Methodological notes*:
+- `†` **`bazel_host` 2-action jitter**: `bench_bazel_slice.sh` (`hello_no_sdk`) executes only 2 actions; occasional 2–4s hiccups drop `exec_actions_per_sec` from `5.14` to `0.34–1.83`, adding `+1.5h`–`+6.6h` of noise in `estimate-build-time.py`. Where marked `†`, **Norm** substitutes baseline `host=5.14` so real `bazel_plat`/`ninja`/`lto`/`p99` deltas remain visible.
+- `*` **Tier 2 CoW overlay noise**: Fresh qcow2 overlays allocate clusters during the 4,000-file `fxfs_metadata_storm` (`~180–195` vs `213 act/s` on warm disk) and `P=16` `/proc` p99 fluctuates `18–39 ms`, shifting neutral Tier 2 runs to `~35.5–36.1h` vs `31.20h`.
+
+### 5.1 Isolated Proposals (13 Ideas on `v0.1.6`, Sorted Largest → Lowest Tier 1 Gain)
+
+| Rank | ID | Change | Scope | T1 Est. (Norm) | T1 Gain vs `v0.1.6` | T1 Key Metrics (`plat` / `ninja` / `p99` / `incr`) | T2 Est.\* |
+|---:|:---:|---|---:|---:|---:|---|---:|
+| 1 | `#7` | Starnix lock-free `/proc/<pid>/stat` (`v0.1.4` Starnix + `v0.1.6` Zircon) | Upstream | **19.88h** | **-11.60h** | `2.40` / `14.19` / **`0.05ms`** / `72.0s` | **24.32h** |
+| 2 | `#2` | Mount `/mnt` with `noatime,nosuid` | Repo | **26.62h** | **-4.86h** | **`2.46`** / `9.64` / `146.5ms` / `75.0s` | 39.13h\* |
+| 3 | `#10` | Starnix `relatime` default *(overlaps `#2`)* | Upstream | **26.79h** | **-4.69h** | `2.43` / `9.84` / `232.2ms` / `81.0s` | 36.08h\* |
+| 4 | `#3a` | QEMU `iothread` + `aio=io_uring` + `l2-cache-size=64M` (safe) | Repo | **27.10h†** | **-4.38h†** | `1.95` / **`14.33`** / `36.2ms` / `69.4s` | 36.32h\* |
+| 5 | `#13` | Disable unconditional Bazel `--config=_profiling` | Upstream | **27.13h** | **-4.35h** | `2.08` / `9.89` / `27.8ms` / `71.3s` | 36.01h *(N/A)* |
+| 6 | `#8` | Drop Bazel `--unix_digest_hash_attribute_name` | Upstream | **27.14h†** | **-4.34h†** | `2.14` / `8.93` / `14.0ms` / **`39.4s`** | 33.38h *(N/A)* |
+| 7 | `#11` | Zircon `mp_sync_exec` local-only fast path | Upstream | **29.53h** | **-1.95h** | `1.97` / `8.86` / `44.1ms` / `79.4s` | 35.02h\* |
+| 8 | `#6` | Zircon KVM `STEAL_TIME` + `PV_TLB_FLUSH` | Upstream | **29.59h** | **-1.89h** | `2.33` / `9.59` / `270.4ms` / `86.6s` | 36.03h\* |
+| 9 | `#3b` | QEMU `#3a` + `cache=unsafe` *(slower & unsafe; skip)* | Repo | 29.73h† | -1.75h† | `2.13` / `7.55` / `298.7ms` / `67.4s` | 35.70h\* |
+| 10 | `#1` | Bazel `--spawn_strategy=local` + `FuchsiaBoardConfiguration=sandboxed` + tmpfs sandbox | Repo | 29.76h | -1.72h | `1.25` / `9.97` / `160.2ms` / `82.3s` | **31.12h** (`fxfs=601.5`) |
+| 11 | `#4` | `kernel.x86.disable_spec_mitigations=true` | Repo | 30.81h | -0.67h *(rel -9.71h)* | `host=9.30` / `1.44` / `12.49` / `264.0ms` / `69.6s` | 35.20h\* |
+| 12 | `#9` | Fxfs `DIRENT_CACHE_LIMIT` 16× (`2000 → 32768`) *(flat; skip)* | Upstream | 31.13h | -0.35h | `0.96` / `7.73` / `16.7ms` / `73.8s` | 36.19h\* |
+| 13 | `#5` | Lower concurrency (`-j 8` instead of `-j 16`) | Repo | 31.75h | +0.27h | `host=8.60` / `0.80` / **`21.34`** / `22.6ms` / `72.2s` | **13.61h** (`tlb=275.5`, 22×) |
+| 14 | `#12` | Starnix 4× negative dcache (`100 → 400`) *(regression; skip)* | Upstream | 33.12h | +1.64h | `0.81` / `9.49` / `43.1ms` / `77.2s` | 35.89h\* |
+
+### 5.2 Ablations of Non-Reverted Changes Since `v0.1.3` (Dropped 1-by-1 from `v0.1.6`)
+
+| Dropped Change | T1 Est. (Norm) | Δ vs `v0.1.6` | T1 Key Metrics (`plat` / `ninja` / `p99` / `incr`) | T2 Est. (vs ~36h ovl) | Verdict |
+|---|---:|---:|---|---:|---|
+| `tmpfs_sandbox` (`/etc/bazel.bazelrc`) | 30.29h† | -1.19h | `1.42` / `15.84` / `28.1ms` / `75.0s` | 35.96h (`fxfs=193.4`) | **Upgrade to `#1`** (keeps tmpfs sandbox where needed, `fxfs` 601 act/s) |
+| `0022` (`rustc_binary` `highmem` cap) | 27.57h *(4-target proxy ≤ cap)* | — | See 8-target A/B below | 36.07h *(N/A)* | **Keep**: on an 8-target fat-LTO wave, `0022` cut compile ~15% (`~102s` vs `117s`), RAM `-2.2 GiB` (`15.6` vs `17.7 GiB`), and `/proc` p99 **6×** (`22.3` vs `133.4ms`) |
+| `0020` (`RemoteSymlink` attrs on `create_symlink`) | 31.61h | +0.13h (flat) | `1.29` / `11.83` / `45.5ms` / `75.3s` | 35.94h (`fxfs=182.5`) | **Drop**: neutral across both tiers, redundant under `#1` |
+| `0021` (`exclusive` remotefs + `dirent_cache_size=32768`) | **25.04h** | **-6.44h** | **`3.73`** (3.8×) / **`28.16`** (3.7×) / `16.4ms` / **`40.6s`** (1.8×) | **43.72h** (`fxfs=70.9`, 2.6× worse) | **Drop (or split)**: speeds up every real-build Tier 1 metric by 1.8–3.8×; only hurts synthetic 4,000-file `ENOENT` storms |
+
+### 5.3 Combined Stacks, Final Recommendation & Debian 12 KVM Reference
+
+Reference **Debian 12 (`bookworm`) KVM** ran on identical `ashbot` VM specs (`16 vCPUs`, `48 GiB RAM`, `virtio-blk` ext4 `/mnt`, `tmpfs` `/tmp`, identical `/mnt/fuchsia` and `/etc/bazel.bazelrc`).
+
+| Configuration | Composition | T1 Est. (Norm) | `plat` (act/s) | Ninja (t/s) | LTO 4-Wave (s) | LTO `/proc` p99 | Incr. Bazel (s) | T2 Est. | T2 `fxfs` / `tlb` |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| **`v0.1.6` (baseline)** | `0020`+`0021`+`0022` + `tmpfs_sandbox` (`-j 16`) | 31.48h | 0.98 | 7.58 | 56.5 | 280.2ms | 74.2 | 31.20h | `213.0` / `12.4` |
+| `stack-repo-j16` | `v0.1.6` + `#1,#2,#3a,#4` (`-j 16`) | 31.19h | 1.18 | 13.36 | 63.9 | 38.1ms | 66.9 | 31.21h | `585.5` / `11.6` |
+| `stack-repo-j8` | `v0.1.6` + `#1,#2,#3a,#4,#5` (`-j 8`) | 28.46h† | 2.10 | 21.54 | 64.0 | 71.4ms | 61.7 | 10.59h | `479.4` / `275.7` |
+| `stack-full-j16` | `v0.1.6` + `#1,#2,#3a,#4,#6,#7,#8,#11,#13` (`-j 16`) | 18.57h† | 2.17 | 7.90 | 58.7 | 0.046ms | 35.3 | 17.89h | `614.1` / `12.3` |
+| `stack-full-j8` | `v0.1.6` + `#1,#2,#3a,#4,#5,#6,#7,#8,#11,#13` (`-j 8`) | 21.57h† | 1.00 | 21.11 | 57.1 | 0.059ms | 40.9 | **8.84h** | `549.4` / `294.5` |
+| **`final-rec-j8`** | **Keep `0022`, drop `0020`/`0021`, add `#1,#2,#3a,#4,#5,#6,#7,#8,#11,#13` (`-j 8`)** | **17.85h† (-13.63h)** | **2.18** | **19.62** | **57.8** | **0.048ms** | **25.5** | 18.45h | `102.0` / `259.8` |
+| `final-rec-j16` | Same as `final-rec-j8` at `-j 16` | 21.10h† (-10.38h) | 1.96 | 9.15 | 68.1 | 0.051ms | 26.3 | 25.52h | `106.4` / `12.4` |
+| **Debian 12 KVM (Linux)** | Native Linux reference (`16 vCPU`, ext4 `/mnt`) | 11.30h *(model)* | **15.02** | **52.95** | **33.7** *(9.4 GiB)* | **0.031ms** | **26.9** | **3.78h** | `393.0` (`tmpfs`) / **`1,551.6`** |
+
+### 5.4 Key Observations
+1. **Best overall configuration (`final-rec-j8`)**: Cuts Tier 1 estimated clean build time from **31.48h → 17.85h (-13.63h / 1.76×)**, matches/beats Debian 12 KVM on warm incremental Bazel (**25.5s** vs **26.9s**), eliminates `/proc` contention (**0.048ms** vs Linux **0.031ms**), and avoids the 16-vCPU Zircon TLB cliff (`259.8` vs `12.4 unmap/s`, Ninja `19.62` vs `9.15 t/s`).
+2. **`0021` trade-off**: Dropping `0021` improved `final-rec-j8` over `stack-full-j8` on Tier 1 (**17.85h** vs **21.57h**, `incr` `25.5s` vs `40.9s`, `plat` `2.18` vs `1.00 act/s`) while lowering synthetic `fxfs` (`102` vs `549 act/s`). Splitting `0021` (`exclusive` alone vs `dirent_cache_size=32768` alone) is a follow-up if both are desired.
+3. **Remaining gap vs Linux KVM**:
+   - **16-vCPU Zircon TLB shootdowns** (`1,551.6` vs `12.4 unmap/s`, **125×** at `P=16`; narrowed to **6×** at `P=8`).
+   - **Cold Bazel platform & Ninja short-action throughput** (`15.02` vs `2.18 act/s` = **6.9×**; `52.95` vs `19.62 t/s` = **2.7×**).
+   - **Compute / Fat-LTO floor** (`33.7s` / `9.4 GiB` on Linux vs `57.8s` / `14.8 GiB` on Fuchsia = **1.7×**).
