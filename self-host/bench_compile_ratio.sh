@@ -63,6 +63,8 @@ nfiles = int(sys.argv[2])
 os.makedirs(os.path.join(root, "include"), exist_ok=True)
 os.makedirs(os.path.join(root, "src"), exist_ok=True)
 
+for d in range(24):
+    os.makedirs(os.path.join(root, f"inc_{d:02d}"), exist_ok=True)
 for h in range(8):
     with open(os.path.join(root, "include", f"hdr_{h}.h"), "w") as f:
         f.write(f"#ifndef HDR_{h}_H\n#define HDR_{h}_H\n#include <stdint.h>\n")
@@ -95,7 +97,8 @@ run_compile() {
   local label="$1"
   local dir="$2"
   local jobs="$3"
-  local obj_dir="$dir/obj_j${jobs}"
+  local extra_inc="${4:-}"
+  local obj_dir="$dir/obj_${label}_j${jobs}"
   rm -rf "$obj_dir"
   mkdir -p "$obj_dir"
 
@@ -103,8 +106,8 @@ run_compile() {
   t0="$(python3 -c 'import time; print(f"{time.monotonic():.6f}")')"
   find "$dir/src" -name '*.c' -print0 | \
     xargs -0 -P "$jobs" -I{} bash -c \
-      '"$1" -O2 -I"$2/include" -c "$3" -o "$4/$(basename "$3" .c).o"' \
-      _ "$CC_BIN" "$dir" {} "$obj_dir"
+      '"$1" -O2 $5 -I"$2/include" -c "$3" -o "$4/$(basename "$3" .c).o"' \
+      _ "$CC_BIN" "$dir" {} "$obj_dir" "$extra_inc"
   "$CC_BIN" -O2 "$obj_dir"/*.o -o "$obj_dir/app"
   t1="$(python3 -c 'import time; print(f"{time.monotonic():.6f}")')"
 
@@ -126,6 +129,11 @@ else
   generate_project "$MNT_RUN" "$NUM_FILES"
 fi
 
+DEEP_INC_FLAGS=""
+for d in $(seq -w 0 23); do
+  DEEP_INC_FLAGS="$DEEP_INC_FLAGS -I$MNT_RUN/inc_$d"
+done
+
 IFS=',' read -ra JOBS_ARR <<< "$JOBS_CSV"
 for j in "${JOBS_ARR[@]}"; do
   j="$(echo "$j" | tr -d ' ')"
@@ -133,6 +141,7 @@ for j in "${JOBS_ARR[@]}"; do
   run_compile "tmpfs" "$TMP_RUN" "$j"
   if [[ "$HAS_MNT" -eq 1 ]]; then
     run_compile "mnt" "$MNT_RUN" "$j"
+    run_compile "mnt_deep" "$MNT_RUN" "$j" "$DEEP_INC_FLAGS"
   fi
 done
 

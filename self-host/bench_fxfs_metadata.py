@@ -74,6 +74,8 @@ def worker_run(args_tuple):
     n_paths = len(corpus_paths)
     n_dirs = len(corpus_dirs)
     ops = 0
+    enoent_ops = 0
+    enoent_s = 0.0
 
     for r in range(rounds):
         # Stride across the entire 4,000-file corpus so working set > 2,048 dirents
@@ -104,12 +106,15 @@ def worker_run(args_tuple):
             ops += inputs_per_action * 2
 
             # Repeated ENOENT include-path probes on /mnt (tests negative dentry cache)
+            t_en = time.monotonic()
             for i in range(inputs_per_action):
                 d = corpus_dirs[(worker_id * 13 + i) % n_dirs]
                 try:
                     os.lstat(os.path.join(d, f"missing_hdr_{i % 64:02d}.h"))
                 except FileNotFoundError:
                     pass
+            enoent_s += time.monotonic() - t_en
+            enoent_ops += inputs_per_action
             ops += inputs_per_action
 
             for k in range(output_files):
@@ -141,12 +146,15 @@ def worker_run(args_tuple):
                     _ = f.read(64)
             ops += inputs_per_action * 2
 
+            t_en = time.monotonic()
             for i in range(inputs_per_action):
                 d = corpus_dirs[(worker_id * 13 + i) % n_dirs]
                 try:
                     os.lstat(os.path.join(d, f"missing_hdr_{i % 64:02d}.h"))
                 except FileNotFoundError:
                     pass
+            enoent_s += time.monotonic() - t_en
+            enoent_ops += inputs_per_action
             ops += inputs_per_action
 
             # Write in tmpfs, then cross-FS copy to /mnt (simulating EXDEV rename fallback)
@@ -170,12 +178,15 @@ def worker_run(args_tuple):
                     _ = f.read(64)
             ops += inputs_per_action * 2
 
+            t_en = time.monotonic()
             for i in range(inputs_per_action):
                 d = corpus_dirs[(worker_id * 13 + i) % n_dirs]
                 try:
                     os.lstat(os.path.join(d, f"missing_hdr_{i % 64:02d}.h"))
                 except FileNotFoundError:
                     pass
+            enoent_s += time.monotonic() - t_en
+            enoent_ops += inputs_per_action
             ops += inputs_per_action
 
             # Direct output write on /mnt (no cross-FS copy)
@@ -190,7 +201,7 @@ def worker_run(args_tuple):
         shutil.rmtree(out_dest_dir)
         ops += output_files + 1
 
-    return ops
+    return ops, enoent_ops, enoent_s
 
 
 def run_case(mode: str, workers: int, base_dir: str, tmp_dir: str,
@@ -204,10 +215,12 @@ def run_case(mode: str, workers: int, base_dir: str, tmp_dir: str,
     ]
     t0 = time.monotonic()
     with mp.Pool(processes=workers) as pool:
-        ops_list = pool.map(worker_run, tasks)
+        res_list = pool.map(worker_run, tasks)
     elapsed = time.monotonic() - t0
     total_actions = workers * rounds
-    total_ops = sum(ops_list)
+    total_ops = sum(r[0] for r in res_list)
+    total_enoent_ops = sum(r[1] for r in res_list)
+    avg_enoent_s = sum(r[2] for r in res_list) / max(len(res_list), 1)
     return {
         "mode": mode,
         "workers": workers,
@@ -217,6 +230,7 @@ def run_case(mode: str, workers: int, base_dir: str, tmp_dir: str,
         "elapsed_s": round(elapsed, 3),
         "actions_per_sec": round(total_actions / elapsed, 3) if elapsed > 0 else 0.0,
         "ops_per_sec": round(total_ops / elapsed, 1) if elapsed > 0 else 0.0,
+        "enoent_ops_per_sec": round(total_enoent_ops / avg_enoent_s, 1) if avg_enoent_s > 0 else 0.0,
     }
 
 

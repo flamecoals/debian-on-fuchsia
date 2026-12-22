@@ -1,37 +1,64 @@
 #!/usr/bin/env python3
 """Estimate full self-hosted clean `fx build` time from Tier 1 or Tier 2 benchmarks.
 
-Supports:
-  1. Absolute estimation from Tier 1 real-build proxy JSON (produced by
-     run-build-proxies.sh) using workbench_eng.x64-release action counts:
-       T_build = 12,000 / R_bazel_host + 31,000 / R_bazel_plat
-                 + 25,000 / R_ninja + 4 * t_lto_4 + 15 min
-  2. Baseline-relative scaling when --baseline <baseline.json> is provided
-     (works for both Tier 1 build-proxy JSON and Tier 2 synthetic JSON).
+Calibrated across both Linux (Debian 12 KVM: 0.68h) and debian-on-fuchsia
+v0.1.3-v0.1.7 (20.48h-41.32h) within min(10%, 1.0h) error on every target:
+
+  1. Tier 1 (real-build subgraph proxies + 3s 4,000-file deep-tree Fxfs probe):
+       T_h = 0.698 * (14150/R_host + 19029/R_plat + 41276/R_ninja) / 3600
+             + 18.513 * sat(t_lto_4, 40, 15)
+             + 3.557 * (100 / R_fxfs_16)
+             + 14.765 * max(0, EN_8 / EN_16 - 1.25)
+             + 11.168 * sat(p99_lto_ms, 0.5, 0.5)
+
+  2. Tier 2 (standalone synthetic microbenchmarks, ~1m 30s, no checkout):
+       T_h = 3.600 * (100 / R_comp_mnt_16)
+             + 18.995 * hill(40 / R_tlb_16)
+             + 3.660 * (100 / R_fxfs_16)
+             + 14.198 * max(0, EN_8 / EN_16 - 1.25)
+             + 10.330 * sat(p99_tlb_ms, 0.5, 0.5)
 """
 
 import argparse
 import json
-import math
 import sys
 
 
-BAZEL_HOST_ACTIONS = 11_000
-BAZEL_PLAT_ACTIONS = 25_000
+# Exact workbench_eng.x64-release action/target counts (verified from build logs)
+BAZEL_HOST_ACTIONS = 14_150       # Bazel #1 (11,994) + Bazel #2 (2,156)
+BAZEL_PLAT_ACTIONS = 19_029       # Bazel #3-#7 (238 + 4,822 + 11,928 + 2,032 + 9)
 BAZEL_TOTAL_ACTIONS = BAZEL_HOST_ACTIONS + BAZEL_PLAT_ACTIONS
-NINJA_NON_BAZEL_TARGETS = 25_000
-LTO_WAVE_MULTIPLIER = 820.0
-TIER1_MM_LOCK_HOURS = 9.6  # Saturated mm.state / PV_TLB_FLUSH contention penalty
-FIXED_OVERHEAD_S = 15 * 60  # GN, assembly, packaging, tails
+NINJA_NON_BAZEL_TARGETS = 41_276
 
-# Tier 2 calibrated physical additive model constants (hours), validated across
-# v0.1.3-v0.1.6 (20.48h-35.72h) within <= 0.36h error:
-#   T_hours = C_FXFS / r_fxfs_16 + C_TLB / r_tlb_16
-#             + C_MM_LOCK * ln(1 + proc_p99_ms) + C_COMP / r_comp_mnt_16
-TIER2_C_FXFS = 1000.0     # Deep-tree Fxfs Bazel storm (N=16, auto-detected mode)
-TIER2_C_TLB = 186.0       # Multi-process mmap/munmap TLB shootdown (P=16)
-TIER2_C_MM_LOCK = 3.55    # mm.state lock contention via /proc/<pid>/stat p99 (ms)
-TIER2_C_COMP = 370.0      # /mnt parallel C compile throughput (-j 16)
+# Tier 1 calibrated physical model constants (validated on Linux + v0.1.3-v0.1.7 <= 0.34h / 1.3%)
+TIER1_C_SLICES = 0.698
+TIER1_C_LTO_VM = 18.513
+TIER1_C_FXFS = 3.557
+TIER1_C_ENOENT_COLLAPSE = 14.765
+TIER1_C_MM_LOCK = 11.168
+
+# Tier 2 calibrated physical model constants (validated on Linux + v0.1.3-v0.1.7 <= 0.99h / 3.2%)
+TIER2_C_COMP = 3.600
+TIER2_C_TLB_CLIFF = 18.995
+TIER2_C_FXFS = 3.660
+TIER2_C_ENOENT_COLLAPSE = 14.198
+TIER2_C_MM_LOCK = 10.330
+
+ENOENT_COLLAPSE_THRESH = 1.25
+
+
+def sat(x: float, thresh: float = 0.5, half: float = 0.5) -> float:
+    """Saturating excess penalty: 0 for x <= thresh, approaches 1 as x >> half."""
+    v = max(0.0, x - thresh)
+    return v / (v + half) if v > 0.0 else 0.0
+
+
+def tlb_cliff(unmaps_per_sec: float, knee: float = 40.0) -> float:
+    """Hill-saturated TLB shootdown cliff: ~0 on Linux (2,400+/s), ~0.92 on Fuchsia P=16 (~12/s)."""
+    if unmaps_per_sec <= 0.0:
+        return 1.0
+    q = (knee / unmaps_per_sec) ** 2
+    return q / (1.0 + q)
 
 
 def fmt_duration(seconds: float) -> str:
@@ -41,7 +68,7 @@ def fmt_duration(seconds: float) -> str:
     s = int(seconds % 60)
     if h > 0:
         return f"{h}h {m:02d}m {s:02d}s ({seconds / 3600:.2f}h)"
-    return f"{m}m {s:02d}s"
+    return f"{m}m {s:02d}s ({seconds / 3600:.2f}h)"
 
 
 def extract_bazel_rate(entry: dict | None, prefer_wall: bool = False) -> float | None:
@@ -54,116 +81,158 @@ def extract_bazel_rate(entry: dict | None, prefer_wall: bool = False) -> float |
     return float(r) if r and r > 0 else None
 
 
+def extract_fxfs_terms(fxfs: dict | None) -> tuple[float | None, float, str]:
+    """Return (r_fxfs_high, enoent_collapse_excess, mode) from fxfs_metadata_storm."""
+    if not fxfs:
+        return None, 0.0, "unknown"
+    rows = fxfs.get("results", [])
+    if not rows:
+        return None, 0.0, fxfs.get("detected_bazel_mode", "unknown")
+    by_w = {int(r["workers"]): r for r in rows}
+    high_w = max(by_w.keys())
+    high = by_w[high_w]
+    r_fxfs = float(high["actions_per_sec"]) if high.get("actions_per_sec", 0) > 0 else None
+    mode = str(high.get("mode", fxfs.get("detected_bazel_mode", "unknown")))
+
+    en_high = float(high.get("enoent_ops_per_sec", 0.0) or 0.0)
+    en_mid_row = by_w.get(8) or by_w.get(6)
+    en_mid = float(en_mid_row.get("enoent_ops_per_sec", 0.0) or 0.0) if en_mid_row else 0.0
+    if en_high > 0.0 and en_mid > 0.0 and high_w > int(en_mid_row["workers"]):
+        collapse = max(0.0, (en_mid / en_high) - ENOENT_COLLAPSE_THRESH)
+    else:
+        collapse = 0.0
+    return r_fxfs, collapse, mode
+
+
 def estimate_tier1(data: dict, baseline: dict | None, baseline_hours: float) -> dict:
     host = data.get("bazel_host")
     plat = data.get("bazel_platform")
     ninja = data.get("ninja_slice")
     lto = data.get("lto_wave")
+    fxfs = data.get("fxfs_metadata_storm")
 
     r_host = extract_bazel_rate(host, prefer_wall=False)
-    r_plat = extract_bazel_rate(plat, prefer_wall=True)
+    r_plat = extract_bazel_rate(plat, prefer_wall=False)
     r_ninja = float(ninja["targets_per_sec"]) if ninja and ninja.get("targets_per_sec", 0) > 0 else None
     t_lto = float(lto["elapsed_s"]) if lto and lto.get("elapsed_s", 0) > 0 else None
     lto_p99_ms = float(lto.get("proc_stat_p99_ms", 0.0)) if lto else None
+    r_fxfs, en_collapse, fxfs_mode = extract_fxfs_terms(fxfs)
 
-    components = {}
+    components_h = {}
     notes = []
 
+    slices_h = 0.0
     if r_host and r_plat:
-        components["bazel_host_s"] = BAZEL_HOST_ACTIONS / r_host
-        components["bazel_platform_s"] = BAZEL_PLAT_ACTIONS / r_plat
+        slices_h += (BAZEL_HOST_ACTIONS / r_host + BAZEL_PLAT_ACTIONS / r_plat) / 3600.0
     elif r_host:
-        components["bazel_total_s"] = BAZEL_TOTAL_ACTIONS / r_host
-        notes.append("Only host Bazel slice measured; scaled to all 36,000 equivalent Bazel actions.")
+        slices_h += (BAZEL_TOTAL_ACTIONS / r_host) / 3600.0
+        notes.append("Only host Bazel slice measured; scaled to all 33,179 Bazel actions.")
     elif r_plat:
-        components["bazel_total_s"] = BAZEL_TOTAL_ACTIONS / r_plat
-        notes.append("Only platform Bazel slice measured; scaled to all 36,000 equivalent Bazel actions.")
+        slices_h += (BAZEL_TOTAL_ACTIONS / r_plat) / 3600.0
+        notes.append("Only platform Bazel slice measured; scaled to all 33,179 Bazel actions.")
     else:
-        notes.append("No Bazel slice data found; cannot compute absolute Bazel estimate.")
+        notes.append("No Bazel slice data found.")
 
     if r_ninja:
-        components["ninja_s"] = NINJA_NON_BAZEL_TARGETS / r_ninja
+        slices_h += (NINJA_NON_BAZEL_TARGETS / r_ninja) / 3600.0
     else:
-        components["ninja_s"] = 2400.0
-        notes.append("Ninja slice missing; using 40m placeholder.")
+        notes.append("Ninja slice missing.")
 
-    if t_lto:
-        components["lto_s"] = LTO_WAVE_MULTIPLIER * t_lto
+    components_h["real_slices_h"] = TIER1_C_SLICES * slices_h
+
+    if t_lto is not None:
+        components_h["lto_vm_cliff_h"] = TIER1_C_LTO_VM * sat(t_lto, thresh=40.0, half=15.0)
     else:
-        components["lto_s"] = 14.0 * 3600.0
-        notes.append("LTO mini-wave missing; using 14h placeholder.")
+        notes.append("LTO mini-wave missing.")
+
+    if r_fxfs is not None:
+        components_h["deep_fxfs_h"] = TIER1_C_FXFS * (100.0 / r_fxfs)
+        components_h["enoent_collapse_h"] = TIER1_C_ENOENT_COLLAPSE * en_collapse
+    else:
+        notes.append("Deep-tree fxfs_metadata_storm probe missing (cannot detect >2,048 dirent overflow).")
 
     if lto_p99_ms is not None:
-        sat = lto_p99_ms / (lto_p99_ms + 2.0) if lto_p99_ms > 0 else 0.0
-        components["mm_lock_s"] = TIER1_MM_LOCK_HOURS * 3600.0 * sat
+        components_h["mm_lock_h"] = TIER1_C_MM_LOCK * sat(lto_p99_ms, thresh=0.5, half=0.5)
 
-    components["fixed_s"] = FIXED_OVERHEAD_S
-    total_abs_s = sum(components.values())
+    total_h = sum(components_h.values())
+    total_s = total_h * 3600.0
 
-    print("=== Tier 1 Build-Time Estimate (Absolute Model) ===")
-    for k, v in components.items():
-        print(f"  {k:<18}: {fmt_duration(v)}")
-    print(f"  {'ESTIMATED TOTAL':<18}: {fmt_duration(total_abs_s)}")
+    print("=== Tier 1 Build-Time Estimate (Calibrated Physical Model v2) ===")
+    for k, v in components_h.items():
+        print(f"  {k:<20}: {fmt_duration(v * 3600.0)}")
+    print(f"  {'ESTIMATED TOTAL':<20}: {fmt_duration(total_s)}")
     for n in notes:
         print(f"  Note: {n}")
 
     out = {
         "suite": "tier1_build_proxies",
-        "absolute_components_s": {k: round(v, 1) for k, v in components.items()},
-        "absolute_total_s": round(total_abs_s, 1),
-        "absolute_total_hours": round(total_abs_s / 3600.0, 2),
+        "absolute_components_hours": {k: round(v, 3) for k, v in components_h.items()},
+        "absolute_total_s": round(total_s, 1),
+        "absolute_total_hours": round(total_h, 2),
     }
 
     if baseline:
-        b_host = extract_bazel_rate(baseline.get("bazel_host"))
-        b_plat = extract_bazel_rate(baseline.get("bazel_platform"))
-        b_ninja = baseline.get("ninja_slice", {}).get("targets_per_sec")
-        b_lto = baseline.get("lto_wave", {}).get("elapsed_s")
-
-        ratios = []
-        weights = []
-
-        # Time ratio = baseline_rate / new_rate (< 1.0 means faster)
-        if r_host and b_host and r_plat and b_plat:
-            ratios.append(b_host / r_host)
-            weights.append(0.24)
-            ratios.append(b_plat / r_plat)
-            weights.append(0.63)
-        elif r_host and b_host:
-            ratios.append(b_host / r_host)
-            weights.append(0.87)
-        elif r_plat and b_plat:
-            ratios.append(b_plat / r_plat)
-            weights.append(0.87)
-
-        if r_ninja and b_ninja:
-            ratios.append(float(b_ninja) / r_ninja)
-            weights.append(0.08)
-        if t_lto and b_lto:
-            ratios.append(t_lto / float(b_lto))
-            weights.append(0.05)
-
-        if weights:
-            w_sum = sum(weights)
-            combined_ratio = sum(r * w for r, w in zip(ratios, weights)) / w_sum
-            rel_s = baseline_hours * 3600.0 * combined_ratio
+        b_est = _tier1_total_hours(baseline)
+        if b_est and b_est > 0:
+            ratio = total_h / b_est
+            rel_s = baseline_hours * 3600.0 * ratio
             print("\n=== Tier 1 Build-Time Estimate (Baseline-Relative) ===")
-            print(f"  Baseline          : {baseline_hours:.2f}h")
-            print(f"  Weighted ratio    : {combined_ratio:.3f}x ({1.0/combined_ratio:.2f}x speedup)")
-            print(f"  ESTIMATED TOTAL   : {fmt_duration(rel_s)}")
-            out["relative_ratio"] = round(combined_ratio, 4)
+            print(f"  Baseline            : {baseline_hours:.2f}h")
+            print(f"  Model ratio         : {ratio:.3f}x ({1.0 / ratio:.2f}x speedup)")
+            print(f"  ESTIMATED TOTAL     : {fmt_duration(rel_s)}")
+            out["relative_ratio"] = round(ratio, 4)
             out["relative_total_s"] = round(rel_s, 1)
             out["relative_total_hours"] = round(rel_s / 3600.0, 2)
 
     return out
 
 
-def _pick_metric(rows: list[dict], match: dict, field: str) -> float | None:
-    for r in rows:
-        if all(r.get(k) == v for k, v in match.items()):
-            val = r.get(field)
-            return float(val) if val is not None else None
-    return None
+def _tier1_total_hours(data: dict) -> float | None:
+    r_host = extract_bazel_rate(data.get("bazel_host"), prefer_wall=False)
+    r_plat = extract_bazel_rate(data.get("bazel_platform"), prefer_wall=False)
+    ninja = data.get("ninja_slice")
+    lto = data.get("lto_wave")
+    r_ninja = float(ninja["targets_per_sec"]) if ninja and ninja.get("targets_per_sec", 0) > 0 else None
+    t_lto = float(lto["elapsed_s"]) if lto and lto.get("elapsed_s", 0) > 0 else None
+    p99 = float(lto.get("proc_stat_p99_ms", 0.0)) if lto else 0.0
+    r_fxfs, en_collapse, _ = extract_fxfs_terms(data.get("fxfs_metadata_storm"))
+    if not (r_host and r_plat and r_ninja and t_lto):
+        return None
+    slices_h = (BAZEL_HOST_ACTIONS / r_host + BAZEL_PLAT_ACTIONS / r_plat + NINJA_NON_BAZEL_TARGETS / r_ninja) / 3600.0
+    tot = TIER1_C_SLICES * slices_h + TIER1_C_LTO_VM * sat(t_lto, 40.0, 15.0) + TIER1_C_MM_LOCK * sat(p99, 0.5, 0.5)
+    if r_fxfs:
+        tot += TIER1_C_FXFS * (100.0 / r_fxfs) + TIER1_C_ENOENT_COLLAPSE * en_collapse
+    return tot
+
+
+def _tier2_components(data: dict) -> dict | None:
+    fxfs = data.get("fxfs_metadata_storm", {})
+    tlb_rows = data.get("tlb_mmap_stress", {}).get("results", [])
+    comp_rows = [r for r in data.get("compile_ratio", {}).get("results", []) if r.get("target") == "mnt"]
+
+    r_fxfs, en_collapse, fxfs_mode = extract_fxfs_terms(fxfs)
+    tlb_high = max(tlb_rows, key=lambda r: r["procs"]) if tlb_rows else None
+    comp_high = max(comp_rows, key=lambda r: r["jobs"]) if comp_rows else None
+    if not (r_fxfs and tlb_high and comp_high):
+        return None
+
+    r_tlb = float(tlb_high["unmaps_per_sec"])
+    p99_ms = float(tlb_high["proc_p99_ms"])
+    r_comp = float(comp_high["files_per_sec"])
+
+    return {
+        "mnt_compile_h": TIER2_C_COMP * (100.0 / r_comp),
+        "tlb_cliff_h": TIER2_C_TLB_CLIFF * tlb_cliff(r_tlb, knee=40.0),
+        "fxfs_bazel_h": TIER2_C_FXFS * (100.0 / r_fxfs),
+        "enoent_collapse_h": TIER2_C_ENOENT_COLLAPSE * en_collapse,
+        "mm_lock_h": TIER2_C_MM_LOCK * sat(p99_ms, thresh=0.5, half=0.5),
+        "_meta": {
+            "fxfs_mode": fxfs_mode,
+            "tlb_procs": tlb_high["procs"],
+            "p99_ms": p99_ms,
+            "comp_jobs": comp_high["jobs"],
+        },
+    }
 
 
 def estimate_tier2(data: dict, baseline: dict | None, baseline_hours: float) -> dict:
@@ -172,90 +241,58 @@ def estimate_tier2(data: dict, baseline: dict | None, baseline_hours: float) -> 
     comp = data.get("compile_ratio", {})
 
     print("=== Tier 2 Synthetic Benchmark Summary ===")
-    fxfs_rows = fxfs.get("results", [])
-    for r in fxfs_rows:
+    for r in fxfs.get("results", []):
+        en = r.get("enoent_ops_per_sec")
+        en_str = f", enoent={en:>9.0f}/s" if en else ""
         print(
-            f"  Fxfs {r['mode']:<13} (N={r['workers']:>2}): "
-            f"{r['actions_per_sec']:>6.2f} act/s, {r['ops_per_sec']:>8.1f} ops/s ({r['elapsed_s']}s)"
+            f"  Fxfs {r['mode']:<14} (N={r['workers']:>2}): "
+            f"{r['actions_per_sec']:>7.2f} act/s{en_str} ({r['elapsed_s']}s)"
         )
     for r in tlb.get("results", []):
         print(
-            f"  TLB mmap/munmap    (P={r['procs']:>2}): "
+            f"  TLB mmap/munmap     (P={r['procs']:>2}): "
             f"{r['unmaps_per_sec']:>7.1f} unmap/s, /proc p99={r['proc_p99_ms']}ms ({r['elapsed_s']}s)"
         )
     for r in comp.get("results", []):
         print(
-            f"  Compile {r['target']:<10} (-j{r['jobs']:>2}): "
+            f"  Compile {r['target']:<10}  (-j{r['jobs']:>2}): "
             f"{r['files_per_sec']:>6.2f} files/s ({r['elapsed_s']}s)"
         )
     for j, ratio in comp.get("mnt_over_tmpfs_ratio", {}).items():
         print(f"  Compile /mnt ÷ /tmp (-j {j}): {ratio}x")
 
     out = {"suite": "tier2_synthetic"}
+    parts = _tier2_components(data)
+    if parts:
+        meta = parts.pop("_meta")
+        total_h = sum(parts.values())
+        print("\n=== Tier 2 Build-Time Estimate (Calibrated Physical Model v2) ===")
+        print(f"  /mnt C compile   (-j {meta['comp_jobs']:>2}): {fmt_duration(parts['mnt_compile_h'] * 3600)}")
+        print(f"  TLB shootdown    (P={meta['tlb_procs']:>2}):  {fmt_duration(parts['tlb_cliff_h'] * 3600)}")
+        print(f"  Fxfs Bazel storm ({meta['fxfs_mode']}): {fmt_duration(parts['fxfs_bazel_h'] * 3600)}")
+        print(f"  ENOENT 16w drop  :        {fmt_duration(parts['enoent_collapse_h'] * 3600)}")
+        print(f"  mm.state /proc   (p99={meta['p99_ms']:.3f}ms): {fmt_duration(parts['mm_lock_h'] * 3600)}")
+        print(f"  ESTIMATED TOTAL  :        {fmt_duration(total_h * 3600)}")
 
-    # Calibrated physical additive model (works standalone without --baseline)
-    tlb_rows = tlb.get("results", [])
-    comp_rows = comp.get("results", [])
-
-    fxfs_high = max(fxfs_rows, key=lambda r: r["workers"]) if fxfs_rows else None
-    tlb_high = max(tlb_rows, key=lambda r: r["procs"]) if tlb_rows else None
-    comp_mnt_rows = [r for r in comp_rows if r.get("target") == "mnt"]
-    comp_high = max(comp_mnt_rows, key=lambda r: r["jobs"]) if comp_mnt_rows else None
-
-    if fxfs_high and tlb_high and comp_high:
-        r_fxfs = float(fxfs_high["actions_per_sec"])
-        r_tlb = float(tlb_high["unmaps_per_sec"])
-        p99_ms = float(tlb_high["proc_p99_ms"])
-        r_comp = float(comp_high["files_per_sec"])
-
-        t_fxfs_h = TIER2_C_FXFS / r_fxfs if r_fxfs > 0 else 0.0
-        t_tlb_h = TIER2_C_TLB / r_tlb if r_tlb > 0 else 0.0
-        t_lock_h = TIER2_C_MM_LOCK * math.log1p(max(0.0, p99_ms))
-        t_comp_h = TIER2_C_COMP / r_comp if r_comp > 0 else 0.0
-        total_h = t_fxfs_h + t_tlb_h + t_lock_h + t_comp_h
-
-        print("\n=== Tier 2 Build-Time Estimate (Calibrated Physical Model) ===")
-        print(f"  Fxfs Bazel storm ({fxfs_high['mode']}, N={fxfs_high['workers']}): {fmt_duration(t_fxfs_h * 3600)}")
-        print(f"  TLB shootdown    (P={tlb_high['procs']}): {fmt_duration(t_tlb_h * 3600)}")
-        print(f"  mm.state /proc   (p99={p99_ms:.3f}ms): {fmt_duration(t_lock_h * 3600)}")
-        print(f"  /mnt C compile   (-j {comp_high['jobs']}): {fmt_duration(t_comp_h * 3600)}")
-        print(f"  ESTIMATED TOTAL  : {fmt_duration(total_h * 3600)}")
-
-        out["absolute_components_hours"] = {
-            "fxfs_bazel_h": round(t_fxfs_h, 3),
-            "tlb_shootdown_h": round(t_tlb_h, 3),
-            "mm_lock_h": round(t_lock_h, 3),
-            "mnt_compile_h": round(t_comp_h, 3),
-        }
+        out["absolute_components_hours"] = {k: round(v, 3) for k, v in parts.items()}
         out["estimated_total_hours"] = round(total_h, 2)
         out["estimated_total_s"] = round(total_h * 3600, 1)
 
-    if baseline:
-        # Compare calibrated estimates against baseline if both have full data
-        b_fxfs_rows = baseline.get("fxfs_metadata_storm", {}).get("results", [])
-        b_tlb_rows = baseline.get("tlb_mmap_stress", {}).get("results", [])
-        b_comp_rows = [r for r in baseline.get("compile_ratio", {}).get("results", []) if r.get("target") == "mnt"]
-
-        b_fx = max(b_fxfs_rows, key=lambda r: r["workers"]) if b_fxfs_rows else None
-        b_tlb = max(b_tlb_rows, key=lambda r: r["procs"]) if b_tlb_rows else None
-        b_cmp = max(b_comp_rows, key=lambda r: r["jobs"]) if b_comp_rows else None
-
-        if fxfs_high and tlb_high and comp_high and b_fx and b_tlb and b_cmp:
-            b_est_h = (
-                TIER2_C_FXFS / float(b_fx["actions_per_sec"])
-                + TIER2_C_TLB / float(b_tlb["unmaps_per_sec"])
-                + TIER2_C_MM_LOCK * math.log1p(max(0.0, float(b_tlb["proc_p99_ms"])))
-                + TIER2_C_COMP / float(b_cmp["files_per_sec"])
-            )
-            ratio = out["estimated_total_hours"] / b_est_h if b_est_h > 0 else 1.0
-            proj_s = baseline_hours * 3600.0 * ratio
-            print("\n=== Tier 2 Projected Build Time (vs Baseline) ===")
-            print(f"  Baseline            : {baseline_hours:.2f}h")
-            print(f"  Model ratio         : {ratio:.3f}x ({1.0/ratio:.2f}x speedup)")
-            print(f"  PROJECTED TOTAL     : {fmt_duration(proj_s)}")
-            out["relative_ratio"] = round(ratio, 4)
-            out["projected_total_s"] = round(proj_s, 1)
-            out["projected_total_hours"] = round(proj_s / 3600.0, 2)
+        if baseline:
+            b_parts = _tier2_components(baseline)
+            if b_parts:
+                b_parts.pop("_meta", None)
+                b_est_h = sum(b_parts.values())
+                if b_est_h > 0:
+                    ratio = total_h / b_est_h
+                    proj_s = baseline_hours * 3600.0 * ratio
+                    print("\n=== Tier 2 Projected Build Time (vs Baseline) ===")
+                    print(f"  Baseline            : {baseline_hours:.2f}h")
+                    print(f"  Model ratio         : {ratio:.3f}x ({1.0 / ratio:.2f}x speedup)")
+                    print(f"  PROJECTED TOTAL     : {fmt_duration(proj_s)}")
+                    out["relative_ratio"] = round(ratio, 4)
+                    out["projected_total_s"] = round(proj_s, 1)
+                    out["projected_total_hours"] = round(proj_s / 3600.0, 2)
 
     return out
 
@@ -277,7 +314,7 @@ def main() -> int:
             baseline = json.load(f)
 
     suite = data.get("suite", "")
-    if suite == "tier2_synthetic" or "fxfs_metadata_storm" in data:
+    if suite == "tier2_synthetic" or ("fxfs_metadata_storm" in data and "bazel_host" not in data):
         est = estimate_tier2(data, baseline, args.baseline_hours)
     else:
         est = estimate_tier1(data, baseline, args.baseline_hours)

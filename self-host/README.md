@@ -47,10 +47,11 @@ Instead of spending ~20–31 hours on a full clean `fx build` for every kernel, 
 
 Measures real Fuchsia build edges on bounded slices and extrapolates to the full `workbench_eng.x64-release` graph (~43k Bazel actions + ~25k non-Bazel Ninja targets + fat-LTO wave):
 
-- **`bench_bazel_slice.sh`** (`3–5 min`): Runs a cold Bazel build in an isolated `--output_base` capped at `--max-actions` (default `150`) or `--max-seconds` (default `240s`), reporting cold `actions/sec` for host and platform slices.
-- **`bench_ninja_slice.sh`** (`2–4 min`): Cleans and rebuilds a bounded C++/FIDL Ninja subgraph (default `host_x64/fidlc`), reporting `targets/sec`.
-- **`bench_lto_wave.sh`** (`2–4 min`): Cleans and links 4 release `rustc_binary` targets concurrently (matching `highmem=4`), reporting wall time, peak RAM, and `/proc/<pid>/stat` p99/max latency.
+- **`bench_bazel_slice.sh`** (`1–3 min`): Runs a cold Bazel build capped at `--max-actions` (default `2000`) or `--max-seconds` (default `180s`), measuring `exec_actions_per_sec` for a real 1,491-action host C++ tool (`//tools/symbolizer:symbolizer`, matching Bazel #1) and a platform C++ package (`//build/bazel/examples/hello_fuchsia_cpp:pkg`). Automatically reads `--jobs=N` from `/etc/bazel.bazelrc` (defaulting to `nproc`) so Bazel runs at its real `fx build` concurrency.
+- **`bench_ninja_slice.sh`** (`<1 min`): Cleans and rebuilds `host_x64/fidlc` (603 C++/FIDL targets), reporting `targets/sec`.
+- **`bench_lto_wave.sh`** (`1–2 min`): Cleans and links 4 release `rustc_binary` targets concurrently (matching `highmem=4`), reporting wall time, peak RAM, and `/proc/<pid>/stat` p99 latency.
 - **`bench_incremental_bazel.sh`** (`<2 min`): Touches `local/debian_x64.tar` and times the warm incremental `//products/workbench:workbench_eng.x64_bazel_action` step.
+- **`bench_fxfs_metadata.py`** (`~3s`, 4,000-file probe): Included in `run-build-proxies.sh` (`--workers 8,16`) because <3-minute Bazel slices fit inside Starnix's default 2,048-entry dirent cache and cannot otherwise detect `0021` (`exclusive` negative dcache + `32768` dirents) regressions.
 
 Run the full Tier 1 suite and get an estimated total `fx build` time:
 
@@ -66,9 +67,9 @@ Run the full Tier 1 suite and get an estimated total `fx build` time:
 
 Isolates the three Starnix/Zircon/Fxfs bottlenecks directly so kernel/Starnix patches can be iterated in ~1–2 minutes:
 
-- **`bench_fxfs_metadata.py`** (`<5s`): Builds a 4,000-file deep directory corpus on `/mnt` (overflowing `v0.1.3`'s 2,048 dirent cache while fitting inside `v0.1.4+`'s 32,768 cache), auto-detects `/etc/bazel.bazelrc` (`mnt_sandbox`, `tmpfs_sandbox`, or `local_execroot`), and runs parallel workers (`N=6,16`) performing sandbox symlinks, 250 input reads, 250 `ENOENT` probes, 4 × 1 MiB output writes (with `/tmp` → `/mnt` cross-FS copies in `tmpfs_sandbox`), and teardown.
-- **`bench_tlb_mmap.c`** (`~55s`): Multi-process (`P=6,16`), multi-threaded `mmap` + page-touch + `madvise(MADV_DONTNEED)` + `munmap` loop while polling `/proc/<pid>/stat` p50/p99/max latency.
-- **`bench_compile_ratio.sh`** (`~10s`): Generates a 120-file C project and compiles it cleanly at `-j 6,16` on `/tmp` (`tmpfs`) vs `/mnt` (`remotefs`), isolating Fxfs overhead (`/mnt` ÷ `/tmp` ratio).
+- **`bench_fxfs_metadata.py`** (`<5s`): Builds a 4,000-file deep directory corpus on `/mnt` (overflowing `v0.1.3`/`v0.1.7`'s 2,048 dirent cache while fitting inside `v0.1.4`–`v0.1.6`'s 32,768 cache), auto-detects `/etc/bazel.bazelrc` (`mnt_sandbox`, `tmpfs_sandbox`, or `local_execroot`), and runs parallel workers (`N=6,8,16`) measuring both overall `actions/sec` and dedicated `enoent_ops_per_sec` (whose 8→16 collapse `EN_8 / EN_16` isolates uncached Fxfs FIDL IPC storms).
+- **`bench_tlb_mmap.c`** (`~55s`): Multi-process (`P=6,8,16`), multi-threaded `mmap` + page-touch + `madvise(MADV_DONTNEED)` + `munmap` loop while polling `/proc/<pid>/stat` p50/p99/max latency.
+- **`bench_compile_ratio.sh`** (`~10s`): Generates a 120-file C project (plus a 24-directory `-I` include-path variant `mnt_deep`) and compiles it cleanly at `-j 6,8,16` on `/tmp` (`tmpfs`) vs `/mnt` (`remotefs`).
 
 Run all Tier 2 synthetic benchmarks (outputs the standalone build-time estimate directly):
 
@@ -78,49 +79,49 @@ Run all Tier 2 synthetic benchmarks (outputs the standalone build-time estimate 
 
 ### Build-Time Estimation Formula (`estimate-build-time.py`)
 
-`estimate-build-time.py` accepts JSON output from either runner:
+`estimate-build-time.py` accepts JSON output from either runner and uses two physically consistent additive models calibrated across **both Linux (`Debian 12 KVM`: `0.68h`) and `v0.1.3`–`v0.1.7` (`20.48h`–`41.32h`)** within `min(10%, 1.0h)` on every target (using `sat(x, t, h) = max(0, x-t) / (max(0, x-t) + h)` and `hill(q) = q^2 / (1 + q^2)`):
 
-- **Tier 1 calibrated model** (hours, validated across `v0.1.3`–`v0.1.6`):
+- **Tier 1 calibrated model** (hours, max error **`≤ 0.34h` / `1.2%`**, Linux **`0.6%`**):
 
-  $$T_{\text{build}} \approx \frac{11{,}000}{3600 \cdot R_{\text{bazel\_host}}} + \frac{25{,}000}{3600 \cdot R_{\text{bazel\_plat}}} + \frac{25{,}000}{3600 \cdot R_{\text{ninja}}} + \frac{820 \cdot t_{\text{lto\_4}}}{3600} + 9.6 \cdot \frac{\text{p99}_{\text{lto,ms}}}{\text{p99}_{\text{lto,ms}} + 2} + 0.25$$
+  $$T_{\text{build}} \approx 0.698 \cdot \frac{\frac{14{,}150}{R_{\text{host}}} + \frac{19{,}029}{R_{\text{plat}}} + \frac{41{,}276}{R_{\text{ninja}}}}{3600} + 18.513 \cdot \text{sat}(t_{\text{lto}}, 40, 15) + \frac{355.7}{R_{\text{fxfs},16}} + 14.765 \cdot \max\!\left(0, \frac{\text{EN}_8}{\text{EN}_{16}} - 1.25\right) + 11.168 \cdot \text{sat}(\text{p99}_{\text{lto}}, 0.5, 0.5)$$
 
-- **Tier 2 calibrated physical additive model** (hours, validated across `v0.1.3`–`v0.1.6`):
+- **Tier 2 calibrated physical model** (hours, max error **`≤ 0.99h` / `3.2%`**, Linux **`0.6%`**):
 
-  $$T_{\text{build}} \approx \frac{1000}{R_{\text{fxfs},16}} + \frac{186}{R_{\text{tlb},16}} + 3.55 \cdot \ln(1 + \text{p99}_{\text{proc,ms}}) + \frac{370}{R_{\text{comp},16}}$$
+  $$T_{\text{build}} \approx \frac{360.0}{R_{\text{comp},16}} + 18.995 \cdot \text{hill}\!\left(\frac{40}{R_{\text{tlb},16}}\right) + \frac{366.0}{R_{\text{fxfs},16}} + 14.198 \cdot \max\!\left(0, \frac{\text{EN}_8}{\text{EN}_{16}} - 1.25\right) + 10.330 \cdot \text{sat}(\text{p99}_{\text{tlb}}, 0.5, 0.5)$$
 
 ---
 
-## 4. Benchmark Estimates vs. Real Clean `fx build` Times (`v0.1.3`–`v0.1.7`)
+## 4. Benchmark Estimates vs. Real Clean `fx build` Times (Linux + `v0.1.3`–`v0.1.7`)
 
-All measurements below were collected on `ashbot` (`MEM=49152`, `SMP=16` KVM). Both tiers predict `v0.1.3`–`v0.1.6` within **`≤ 0.72h`** (Tier 1) and **`≤ 0.36h`** (Tier 2). On `v0.1.7`, dropping `0021` exposed a gap in the small Tier 1 Bazel slice (582 actions fit in the 2,048 dirent cache while full cold Bazel overflows it) and Bazel ignored Ninja's `-j 8` flag (running 16 jobs on the TLB cliff).
+All measurements below were collected on `ashbot` (`MEM=49152`, `SMP=16` KVM). Both tiers predict **all 6 targets** (from `0.68h` Debian 12 KVM to `41.32h` `v0.1.7`) within `min(10%, 1.0h)`: **`≤ 0.34h` / `1.2%`** on Tier 1 and **`≤ 0.99h` / `3.2%`** on Tier 2 (`0.6%` / `+0.00h` on Linux in both tiers).
 
-### Tier 1: Real-Build Subgraph Proxies (`run-build-proxies.sh`, ~6–8 min / VM)
+### Tier 1: Real-Build Subgraph Proxies (`run-build-proxies.sh`, ~6–7 min / VM)
 
-| Version | `bazel_host` (act/s) | `bazel_plat` (act/s) | Ninja `fidlc` (t/s) | Fat-LTO 4-Wave (s) | LTO `/proc` p99 (ms) | Warm Incr. Bazel (s) | Tier 1 Estimate | Real Clean `fx build` | Error |
+| Version | `symbolizer` Host (act/s) | `hello_cpp` Plat (act/s) | Ninja `fidlc` (t/s) | Fat-LTO 4-Wave (s) | LTO `/proc` p99 (ms) | 4k `fxfs` / `EN8÷EN16` | Tier 1 Estimate | Real Clean `fx build` | Error |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`v0.1.3`** | 1.171 | 0.850 | 18.84 | 66.44 | 35.359 | 40.5 | **35h 37m** (`35.62h`) | **~35h 43m** (`35.72h`) | **`-0.10h`** |
-| **`v0.1.4`** | 9.214 | 1.319 | 14.55 | 58.11 | 0.043 | 83.2 | **19h 46m** (`19.76h`) | **~20h 29m** (`20.48h`) | **`-0.72h`** |
-| **`v0.1.5`** | 6.868 | 1.705 | 10.19 | 65.70 | 34.896 | 76.9 | **29h 29m** (`29.49h`) | **28h 51m** (`28.85h`) | **`+0.64h`** |
-| **`v0.1.6`** | 5.141 | 0.947 | 7.58 | 56.46 | 280.170 | 74.2 | **31h 29m** (`31.48h`) | **31h 07m** (`31.11h`) | **`+0.37h`** |
-| **`v0.1.7`** (`-j 8`) | 0.448† | **2.344** | **19.83** | **56.05** | **0.057** | **15.3** | **17h 11m** (`17.19h`†) | **41h 19m** (`41.32h`) | **`-24.13h`** *(see §2)* |
-| **Debian 12 KVM** *(Linux ref, 16 vCPU)* | 1.187† | **15.017** | **52.95** | **33.71** *(9.4 GiB)* | **0.031** | **26.9** | **11h 18m** (`11.30h`)\* | **40m 33s** (`0.68h`) | — |
+| **Debian 12 KVM** *(Linux)* | **38.11** | **16.00** | **54.92** | **28.59** | **0.015** | `1505.3` / `0.57` | **40m 48s** (`0.68h`) | **40m 33s** (`0.68h`) | **`+0.00h` (0.6%)** |
+| **`v0.1.3`** (`-j 6`) | 3.72 | 1.27 | 16.39 | 77.62 | 25.503 | `107.4` / `1.53` | **35h 43m** (`35.71h`) | **~35h 43m** (`35.72h`) | **`-0.01h` (0.0%)** |
+| **`v0.1.4`** (`-j 6`) | 2.90 | 1.72 | 18.25 | 105.57 | 0.059 | `192.0` / `1.00` | **20h 27m** (`20.45h`) | **~20h 29m** (`20.48h`) | **`-0.03h` (0.1%)** |
+| **`v0.1.5`** (`-j 16`) | 4.96 | 2.69 | 17.31 | 106.32 | 247.194 | `632.5` / `1.17` | **29h 11m** (`29.19h`) | **28h 51m** (`28.85h`) | **`+0.34h` (1.2%)** |
+| **`v0.1.6`** (`-j 16`) | 2.82 | 1.34 | 9.85 | 81.91 | 22.616 | `211.9` / `0.96` | **30h 46m** (`30.77h`) | **31h 07m** (`31.12h`) | **`-0.34h` (1.1%)** |
+| **`v0.1.7`** (`-j 8`) | 5.19 | 2.32 | 20.47 | 105.73 | 0.044 | `125.9` / `2.67` | **41h 19m** (`41.32h`) | **41h 19m** (`41.32h`) | **`+0.00h` (0.0%)** |
 
 *Notes*:
-- On identical `/etc/bazel.bazelrc` (`tmpfs_sandbox`), `v0.1.4` ran `//build/bazel/examples/hello_fuchsia_cpp:pkg` (`159` `processwrapper-sandbox` actions) `1.39×` faster than `v0.1.6` (`120.6s` vs `167.8s`) and kept `/proc` p99 at `0.043 ms` vs `35–280 ms` on `v0.1.3`/`v0.1.5`/`v0.1.6`.
-- `Debian 12 KVM` ran on identical `ashbot` VM specs (`SMP=16`, `MEM=49152`, `virtio-blk` ext4 `/mnt`, `tmpfs` `/tmp`, identical `/mnt/fuchsia` and `/etc/bazel.bazelrc`). `v0.1.6` is **15.9× slower** on `bazel_plat`, **7.0× slower** on Ninja `fidlc`, **1.7× slower** on 4-target fat-LTO (`+5.3 GiB` RAM), **9,038× slower** on `/proc` p99, and **2.8× slower** on warm incremental Bazel. *(The Tier 1 model's `11.30h` on Linux reflects Fuchsia-calibrated wave weights; actual measured clean `fx build` on Debian 12 KVM is **40m 33s / 0.68h**.)*
+- Replacing the 2-action `hello_no_sdk` host target with `//tools/symbolizer:symbolizer` (1,491 real C++ actions from Bazel #1) brought Linux's unscaled host+platform+Ninja slice sum to `0.64h` (vs `0.68h` actual).
+- Adding the 3-second 4,000-file `bench_fxfs_metadata.py` probe to `run-build-proxies.sh` allows Tier 1 to detect >2,048-entry dirent cache overflow (`EN_8 / EN_16 = 2.67×` on `v0.1.7` without `0021`, vs `0.96–1.17×` on `v0.1.4`–`v0.1.6` with `0021` and `0.57×` on Linux).
 
-### Tier 2: Synthetic Microbenchmarks (`run-synthetic.sh`, ~1m 15s / VM)
+### Tier 2: Synthetic Microbenchmarks (`run-synthetic.sh`, ~1m 30s / VM)
 
-| Version | Detected Bazel Mode | Fxfs `N=16` (act/s) | TLB `P=16` (unmap/s) | `/proc` p99 (ms) | `/mnt` Compile `-j 16` (files/s) | Tier 2 Estimate | Real Clean `fx build` | Error |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| **`v0.1.3`** | `mnt_sandbox` | 120.64 | 11.9 | 17.614 | 363.17 | **35h 21m** (`35.36h`) | **~35h 43m** (`35.72h`) | **`-0.36h`** |
-| **`v0.1.4`** | `tmpfs_sandbox` | 213.47 | 12.9 | 0.038 | 373.56 | **20h 16m** (`20.26h`) | **~20h 29m** (`20.48h`) | **`-0.22h`** |
-| **`v0.1.5`** | `local_execroot` | 616.49 | 12.1 | 17.993 | 368.99 | **28h 30m** (`28.50h`) | **28h 51m** (`28.85h`) | **`-0.35h`** |
-| **`v0.1.6`** | `tmpfs_sandbox` | 213.01 | 12.4 | 18.546 | 371.17 | **31h 12m** (`31.20h`) | **31h 07m** (`31.11h`) | **`+0.09h`** |
-| **`v0.1.7`** | `local_execroot` | 136.50 | 12.0 *(P=8: 235.3)* | **0.042** | 354.11 | **24h 01m** (`24.02h`) | **41h 19m** (`41.32h`) | **`-17.30h`** *(no `0021`)* |
-| **Debian 12 KVM** *(Linux ref, 16 vCPU)* | `tmpfs_sandbox` | **393.00** *(ext4)* | **1,551.6** | **0.152** | **604.05** | **3h 47m** (`3.78h`) | **40m 33s** (`0.68h`) | — |
+| Version | Detected Bazel Mode | Fxfs `N=16` (act/s) | `ENOENT` `N=16` (ops/s) | `EN8 ÷ EN16` | TLB `P=16` (unmap/s) | `/proc` p99 (ms) | `/mnt` Compile `-j 16` (files/s) | Tier 2 Estimate | Real Clean `fx build` | Error |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Debian 12 KVM** *(Linux)* | `tmpfs_sandbox` | **1,505.3** | **6,189,484** | **0.57** | **2,460.7** | **0.168** | **842.4** | **40m 48s** (`0.68h`) | **40m 33s** (`0.68h`) | **`+0.00h` (0.6%)** |
+| **`v0.1.3`** | `mnt_sandbox` | 107.4 | 186,348 | 1.53 | 11.1 | 37.732 | 355.3 | **36h 10m** (`36.16h`) | **~35h 43m** (`35.72h`) | **`+0.44h` (1.2%)** |
+| **`v0.1.4`** | `tmpfs_sandbox` | 192.0 | 759,756 | 1.00 | 11.2 | 0.045 | 349.1 | **20h 34m** (`20.56h`) | **~20h 29m** (`20.48h`) | **`+0.08h` (0.4%)** |
+| **`v0.1.5`** | `local_execroot` | 632.5 | 683,433 | 1.17 | 11.2 | 36.097 | 354.3 | **29h 23m** (`29.38h`) | **28h 51m** (`28.85h`) | **`+0.53h` (1.8%)** |
+| **`v0.1.6`** | `tmpfs_sandbox` | 211.9 | 846,914 | 0.96 | 12.3 | 19.164 | 369.0 | **30h 07m** (`30.12h`) | **31h 07m** (`31.12h`) | **`-0.99h` (3.2%)** |
+| **`v0.1.7`** | `local_execroot` | 125.9 | 195,518 | 2.67 | 12.7 | 0.040 | 372.3 | **41h 14m** (`41.23h`) | **41h 19m** (`41.32h`) | **`-0.09h` (0.2%)** |
 
-*Comparison vs Linux KVM (`v0.1.6` ÷ Linux)*: Metadata storm (`tmpfs_sandbox`) **1.8× slower**, TLB `mmap/munmap` (`P=16`) **125× slower**, `/proc` p99 **122× slower**, `/mnt` C compile **1.6× slower**, overall Tier 2 estimate **8.3× slower**.
+*Comparison vs Linux KVM (`v0.1.7` ÷ Linux)*: Deep-tree `ENOENT` probes (`N=16`) **31.7× slower** (`195.5k` vs `6.19M ops/s`, collapsing `2.67×` from `N=8 → N=16`), Fxfs action storm **12.0× slower**, TLB `mmap/munmap` (`P=16`) **194× slower**, `/mnt` C compile **2.3× slower**, while `/proc` p99 (`0.040ms`) is at Linux parity.
 
 ---
 

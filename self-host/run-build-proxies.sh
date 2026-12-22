@@ -6,9 +6,10 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FUCHSIA_DIR="${FUCHSIA_DIR:-/mnt/fuchsia}"
 JOBS=16
+BAZEL_JOBS="auto"
 MAX_ACTIONS=2000
-MAX_SECONDS=240
-BAZEL_HOST_TARGET="//build/bazel/examples/hello_no_sdk:hello_no_sdk"
+MAX_SECONDS=180
+BAZEL_HOST_TARGET="//tools/symbolizer:symbolizer"
 BAZEL_PLAT_TARGET="//build/bazel/examples/hello_fuchsia_cpp:pkg"
 NINJA_TARGET="host_x64/fidlc"
 LTO_TARGETS="lowpan_ot_driver,setui_service,iquery,grand_swd_binary"
@@ -41,6 +42,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --fuchsia-dir)       FUCHSIA_DIR="$2"; shift 2 ;;
     --jobs)              JOBS="$2"; shift 2 ;;
+    --bazel-jobs)        BAZEL_JOBS="$2"; shift 2 ;;
     --max-actions)       MAX_ACTIONS="$2"; shift 2 ;;
     --max-seconds)       MAX_SECONDS="$2"; shift 2 ;;
     --bazel-host-target) BAZEL_HOST_TARGET="$2"; shift 2 ;;
@@ -100,7 +102,7 @@ echo ""
   --fuchsia-dir "$FUCHSIA_DIR" \
   --mode host \
   --target "$BAZEL_HOST_TARGET" \
-  --jobs "$JOBS" \
+  --jobs "$BAZEL_JOBS" \
   --max-actions "$MAX_ACTIONS" \
   --max-seconds "$MAX_SECONDS" \
   --json "$STAGE_DIR/bazel_host.json"
@@ -112,10 +114,24 @@ echo ""
   --fuchsia-dir "$FUCHSIA_DIR" \
   --mode platform \
   --target "$BAZEL_PLAT_TARGET" \
-  --jobs "$JOBS" \
+  --jobs "$BAZEL_JOBS" \
   --max-actions "$MAX_ACTIONS" \
   --max-seconds "$MAX_SECONDS" \
   --json "$STAGE_DIR/bazel_platform.json"
+
+# 5. Deep-tree Fxfs metadata & ENOENT probe (4,000 files, ~3s; catches >2,048 dirent cache overflow)
+FXFS_PROBE_DIR="$(dirname "$FUCHSIA_DIR")/bench-selfhost-t1/fxfs"
+if mkdir -p "$FXFS_PROBE_DIR" 2>/dev/null; then
+  python3 "$HERE/bench_fxfs_metadata.py" \
+    --dir "$FXFS_PROBE_DIR" \
+    --tmp-dir "/tmp/bench-selfhost-t1/fxfs-tmp" \
+    --workers "8,16" \
+    --symlinks 40 \
+    --rounds 4 \
+    --json "$STAGE_DIR/fxfs_metadata_storm.json"
+  rm -rf "$(dirname "$FXFS_PROBE_DIR")" "/tmp/bench-selfhost-t1"
+  echo ""
+fi
 
 # Combine into a single JSON
 python3 - "$STAGE_DIR" "$OUT_JSON" "$JOBS" <<'PY'
@@ -128,7 +144,7 @@ combined = {
     "jobs": int(jobs_s),
     "uname": platform.uname()._asdict(),
 }
-for key in ["bazel_host", "bazel_platform", "ninja_slice", "lto_wave", "incremental_bazel"]:
+for key in ["bazel_host", "bazel_platform", "ninja_slice", "lto_wave", "incremental_bazel", "fxfs_metadata_storm"]:
     p = os.path.join(stage_dir, f"{key}.json")
     if os.path.exists(p):
         combined[key] = json.load(open(p))

@@ -7,9 +7,9 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MNT_DIR="/mnt/bench-selfhost"
 TMP_DIR="/tmp/bench-selfhost"
-WORKERS="6,16"
-PROCS="6,16"
-JOBS="6,16"
+WORKERS="6,8,16"
+PROCS="6,8,16"
+JOBS="6,8,16"
 SYMLINKS=40
 ROUNDS=4
 TLB_ITERS=10

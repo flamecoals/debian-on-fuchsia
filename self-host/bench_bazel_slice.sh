@@ -11,9 +11,9 @@ FUCHSIA_DIR="${FUCHSIA_DIR:-/mnt/fuchsia}"
 TARGET=""
 MODE="host"
 BAZEL_CONFIG=""
-JOBS=16
+JOBS="auto"
 MAX_ACTIONS=2000
-MAX_SECONDS=240
+MAX_SECONDS=180
 EXTRA_BAZEL_ARGS=""
 JSON_OUT=""
 
@@ -56,9 +56,19 @@ if [[ -z "$BAZEL_CONFIG" ]]; then
   fi
 fi
 
+if [[ "$JOBS" == "auto" ]]; then
+  JOBS=""
+  if [[ -r /etc/bazel.bazelrc ]]; then
+    JOBS="$(grep -E '^[[:space:]]*build[[:space:]].*--jobs=' /etc/bazel.bazelrc | sed -E 's/.*--jobs=([0-9]+).*/\1/' | tail -n 1 || true)"
+  fi
+  if [[ -z "$JOBS" ]]; then
+    JOBS="$(nproc 2>/dev/null || echo 16)"
+  fi
+fi
+
 if [[ -z "$TARGET" ]]; then
   if [[ "$MODE" == "host" ]]; then
-    TARGET="//build/bazel/examples/hello_no_sdk:hello_no_sdk"
+    TARGET="//tools/symbolizer:symbolizer"
   else
     TARGET="//build/bazel/examples/hello_fuchsia_cpp:pkg"
   fi
