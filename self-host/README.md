@@ -8,21 +8,21 @@ All measurements below were taken on the same host (`ashbot`: AMD Ryzen 9 9950X,
 
 ---
 
-## 1. Performance Comparison: Inside `debian-on-fuchsia` (`v0.1.3`–`v0.1.6`) vs. Debian 12 KVM
+## 1. Performance Comparison: Inside `debian-on-fuchsia` (`v0.1.3`–`v0.1.7`) vs. Debian 12 KVM
 
-| Stage / Workload | Debian 12 KVM (16 vCPUs, 48 GiB) | Inside VM `v0.1.3` (16 vCPUs KVM) | Inside VM `v0.1.4` (16 vCPUs KVM) | Inside VM `v0.1.5` (16 vCPUs KVM) | Inside VM `v0.1.6` (16 vCPUs KVM) | Notes |
-|---|---:|---:|---:|---:|---:|---|
-| `jiri update` checkout (`-j=6`, 41 GiB, 127 CIPD pkgs) | ~37m | **37m 02s** (2,222s) | **37m 11s** (2,231s) | **37m 10s** (2,230s) | **37m 19s** (2,239s) | Network-bound; Fxfs unzip peaked at 300–447 MB/s |
-| `git am` (15 → 23 → 22 patches) | ~4s | **4s** | **5s** | **5s** | **5s** | Instantaneous |
-| `rootfs/build-rootfs.sh` (`mmdebstrap`, 786 MiB) | **41s** | **49s** | **50s** | **50s** | **49s** | Runs in RAM-backed `/tmp` (`tmpfs`) + network-bound apt |
-| `fx set` (GN generation) | **12s** | **34s** | **34s** | **31s** | **34s** | Single-process GN on 16 vCPUs |
-| `fx build` (`workbench_eng.x64-release`, full cold build) | **40m 33s** (`0.68h`) | **~35h 43m** active (`~53×`) | **~20h 29m** active (`~30×`) | **28h 51m** cumulative (`~43×`) | **31h 07m** unattended (`~46×`) | `v0.1.5`/`v0.1.6`: zero manual `-j` throttling |
-| Peak RAM during `fx build` | **28.4 GiB** (`29,748,320 KiB`) | **31.2 GiB** (`32,707,712 KiB`) | **29.2 GiB** (`30,642,608 KiB`) | **29.7 GiB** (`31,091,076 KiB`) | **24.5 GiB** (`25,666,304 KiB`) | 0 B swap used in all VMs (48 GiB guest RAM) |
-| Peak disk usage (`/mnt/fuchsia`) | **136 GiB** | **135 GiB** | **136 GiB** | **133 GiB** | **135 GiB** | 500 GiB `qcow2` (27% used) |
-| Incremental `product_bundle_eng.x64` Bazel step | **26.9s** *(fx: 54.4s)* | **77.2s** (`2.9×`) | **37.6s** (`1.4×`) | **20.3s** (`0.75×`) | **37.4s** (`1.4×`) | Bazel elapsed time (`bench_incremental_bazel.sh`) |
-| `export-qemu-zip.sh` (378 MiB zip) | **7s** | **10s** | **11s** | **10s** | **11s** | Sequential read/zip on `/mnt` |
-| Boot to SSH / desktop (x64 KVM) | **6s** (SSH) | — | **4s** (SSH) | **4s** (SSH) | **3s** (SSH) | Outer VM on host KVM (QEMU 10.0.13) |
-| Boot to SSH / desktop (x64 TCG) | — | **39s** (nested TCG) | **38s** (nested TCG) | **43s** (nested TCG) | **74s** (nested TCG) | Self-hosted inner VM under QEMU 7.2 single-thread TCG + Chocolate Doom verified |
+| Stage / Workload | Debian 12 KVM (16 vCPUs, 48 GiB) | Inside VM `v0.1.3` (16 vCPUs KVM) | Inside VM `v0.1.4` (16 vCPUs KVM) | Inside VM `v0.1.5` (16 vCPUs KVM) | Inside VM `v0.1.6` (16 vCPUs KVM) | Inside VM `v0.1.7` (16 vCPUs KVM) | Notes |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `jiri update` checkout (`-j=6`, 41 GiB, 127 CIPD pkgs) | ~37m | **37m 02s** (2,222s) | **37m 11s** (2,231s) | **37m 10s** (2,230s) | **37m 19s** (2,239s) | **38m 02s** (2,282s) | Network-bound; Fxfs unzip peaked at 300–447 MB/s |
+| `git am` (15 → 26 patches) | ~4s | **4s** | **5s** | **5s** | **5s** | **5s** | Instantaneous |
+| `rootfs/build-rootfs.sh` (`mmdebstrap`, 786 MiB) | **41s** | **49s** | **50s** | **50s** | **49s** | **49s** | Runs in RAM-backed `/tmp` (`tmpfs`) + network-bound apt |
+| `fx set` (GN generation) | **12s** | **34s** | **34s** | **31s** | **34s** | **33s** | Single-process GN on 16 vCPUs |
+| `fx build` (`workbench_eng.x64-release`, full cold build) | **40m 33s** (`0.68h`) | **~35h 43m** active (`~53×`) | **~20h 29m** active (`~30×`) | **28h 51m** cumulative (`~43×`) | **31h 07m** unattended (`~46×`) | **41h 19m** unattended (`~61×`) | `v0.1.7` ran `fx build -j 8`, but Bazel ran unthrottled at 16 jobs without `0021` (see §2) |
+| Peak RAM during `fx build` | **28.4 GiB** (`29,748,320 KiB`) | **31.2 GiB** (`32,707,712 KiB`) | **29.2 GiB** (`30,642,608 KiB`) | **29.7 GiB** (`31,091,076 KiB`) | **24.5 GiB** (`25,666,304 KiB`) | **22.7 GiB** (`23,839,108 KiB`) | 0 B swap used in all VMs (48 GiB guest RAM); `v0.1.7` lowest RAM |
+| Peak disk usage (`/mnt/fuchsia`) | **136 GiB** | **135 GiB** | **136 GiB** | **133 GiB** | **135 GiB** | **133 GiB** | 500 GiB `qcow2` (27% used) |
+| Incremental `product_bundle_eng.x64` Bazel step | **26.9s** *(fx: 54.4s)* | **77.2s** (`2.9×`) | **37.6s** (`1.4×`) | **20.3s** (`0.75×`) | **37.4s** (`1.4×`) | **15.3s** (`0.57×`) | Warm Bazel elapsed (`fx: 70.8s`); fastest of any release |
+| `export-qemu-zip.sh` (378 MiB zip) | **7s** | **10s** | **11s** | **10s** | **11s** | **10s** | Sequential read/zip on `/mnt` |
+| Boot to SSH / desktop (x64 KVM) | **6s** (SSH) | — | **4s** (SSH) | **4s** (SSH) | **3s** (SSH) | **5–8s** (SSH) | Outer VM on host KVM (QEMU 10.0.13) |
+| Boot to SSH / desktop (x64 TCG) | — | **39s** (nested TCG) | **38s** (nested TCG) | **43s** (nested TCG) | **74s** (nested TCG) | **38s** (nested TCG) | Self-hosted inner VM under QEMU 7.2 single-thread TCG verified |
 
 ---
 
@@ -35,6 +35,7 @@ All measurements below were taken on the same host (`ashbot`: AMD Ryzen 9 9950X,
 | **`v0.1.4`** | Clean `RemoteSymlink` attrs (`0020`), `exclusive` `remotefs` negative dentry cache + `32768` dirents (`0021`), `/tmp/bazel-sandbox` (`tmpfs`), lock-free `/proc` (`0022`), Zircon KVM `STEAL_TIME`/`PV_TLB_FLUSH` (`0023`) | ~20h 29m (manual cap) | 37.6s | Cut cold build by 15h+ (`1.74×`) and incremental Bazel in half. `PV_TLB_FLUSH` helped, but on an un-overcommitted host active vCPUs still contended at `-j 16` fat-LTO; cross-FS `/tmp` → `/mnt` copies still slowed late platform Bazel actions. |
 | **`v0.1.5`** | Reverted kernel `PV_TLB_FLUSH`/lock-free `/proc`; added `highmem` pool cap `max(1, cpu_cap // 4)` (`0022`); switched Bazel to `--spawn_strategy=local` (+ `FuchsiaBoardConfiguration=sandboxed`) | 28h 51m (unattended) | 20.3s | `highmem=4` completely eliminated fat-LTO stalls unattended at default `-j 16`. `--spawn_strategy=local` matched native Linux warm incremental Bazel (`20.3s`), though cold Bazel actions directly on Fxfs remained slower than `v0.1.4`. |
 | **`v0.1.6`** | Identical 22 patches to `v0.1.5`, restored `v0.1.4`'s `--sandbox_base=/tmp/bazel-sandbox` + `--strategy=Assembly=local` for an apples-to-apples comparison | 31h 07m (unattended) | 37.4s | Lowest peak RAM (`24.5 GiB`, 0 B swap), but `--spawn_strategy=local` (`v0.1.5`) beat `tmpfs` sandboxing (`v0.1.6`) on both cold (`-2h 16m`) and warm incremental (`20.3s` vs `37.4s`) builds. `v0.1.4`'s 8–10h lead came from `PV_TLB_FLUSH` + lower concurrency (`-j 6`). |
+| **`v0.1.7`** | Dropped `0020`/`0021`; kept `highmem` cap (`0020`); added `/mnt` `noatime,nosuid` (`0021`), lock-free `/proc` (`0022`), KVM `STEAL_TIME`/`PV_TLB_FLUSH` (`0023`), `mp::sync_exec_raw` local fast-path (`0024`), dropped Bazel digest xattr (`0025`) & `_profiling` (`0026`); `--spawn_strategy=local` + QEMU `iothread`/`io_uring`/`l2-cache-size=64M` + `disable_spec_mitigations=true` | 41h 19m (unattended `-j 8`) | **15.3s** | Fastest warm incremental Bazel (**15.3s**, beating Debian 12 KVM's `26.9s`), lowest peak RAM (**22.7 GiB**), zero `/proc` contention (**0.057 ms**), and 2.6× faster Ninja (`19.83 t/s`), but **full cold build regressed +10h 12m** vs `v0.1.6` due to three factors: **(1)** dropping `0021` (`exclusive` negative dcache + `32768` dirents) caused heavy `ENOENT` Fxfs IPC across 34k cold Bazel actions (missed by the 582-action Tier 1 slice, caught by Tier 2's 4.5× drop to `136.5 act/s`); **(2)** `fx build -j 8` only capped Ninja while Bazel ran 15–16 jobs on the 16-vCPU Zircon TLB cliff (when concurrency narrowed to 2–4 late in the build, C++ actions dropped from `70–200s` to `6–20s`); **(3)** `0020` (`highmem=4`) only capped `rustc_binary`, allowing 4 `cdylib`/driver fat-LTO links to run alongside 4 `rustc_binary` links (~5h wave). Next targets (`v0.1.8`): restore/split `0021`, add `build --jobs=8` to `/etc/bazel.bazelrc`, and extend `highmem=4` to `rustc_cdylib`/`dylib`/`staticlib`. |
 
 ---
 
@@ -89,9 +90,9 @@ Run all Tier 2 synthetic benchmarks (outputs the standalone build-time estimate 
 
 ---
 
-## 4. Benchmark Estimates vs. Real Clean `fx build` Times (`v0.1.3`–`v0.1.6`)
+## 4. Benchmark Estimates vs. Real Clean `fx build` Times (`v0.1.3`–`v0.1.7`)
 
-All measurements below were collected on `ashbot` (`MEM=49152`, `SMP=16` KVM). Both tiers predict all four versions within **`≤ 0.72h`** (Tier 1) and **`≤ 0.36h`** (Tier 2) of the real 20–36h clean `fx build`.
+All measurements below were collected on `ashbot` (`MEM=49152`, `SMP=16` KVM). Both tiers predict `v0.1.3`–`v0.1.6` within **`≤ 0.72h`** (Tier 1) and **`≤ 0.36h`** (Tier 2). On `v0.1.7`, dropping `0021` exposed a gap in the small Tier 1 Bazel slice (582 actions fit in the 2,048 dirent cache while full cold Bazel overflows it) and Bazel ignored Ninja's `-j 8` flag (running 16 jobs on the TLB cliff).
 
 ### Tier 1: Real-Build Subgraph Proxies (`run-build-proxies.sh`, ~6–8 min / VM)
 
@@ -101,6 +102,7 @@ All measurements below were collected on `ashbot` (`MEM=49152`, `SMP=16` KVM). B
 | **`v0.1.4`** | 9.214 | 1.319 | 14.55 | 58.11 | 0.043 | 83.2 | **19h 46m** (`19.76h`) | **~20h 29m** (`20.48h`) | **`-0.72h`** |
 | **`v0.1.5`** | 6.868 | 1.705 | 10.19 | 65.70 | 34.896 | 76.9 | **29h 29m** (`29.49h`) | **28h 51m** (`28.85h`) | **`+0.64h`** |
 | **`v0.1.6`** | 5.141 | 0.947 | 7.58 | 56.46 | 280.170 | 74.2 | **31h 29m** (`31.48h`) | **31h 07m** (`31.11h`) | **`+0.37h`** |
+| **`v0.1.7`** (`-j 8`) | 0.448† | **2.344** | **19.83** | **56.05** | **0.057** | **15.3** | **17h 11m** (`17.19h`†) | **41h 19m** (`41.32h`) | **`-24.13h`** *(see §2)* |
 | **Debian 12 KVM** *(Linux ref, 16 vCPU)* | 1.187† | **15.017** | **52.95** | **33.71** *(9.4 GiB)* | **0.031** | **26.9** | **11h 18m** (`11.30h`)\* | **40m 33s** (`0.68h`) | — |
 
 *Notes*:
@@ -115,6 +117,7 @@ All measurements below were collected on `ashbot` (`MEM=49152`, `SMP=16` KVM). B
 | **`v0.1.4`** | `tmpfs_sandbox` | 213.47 | 12.9 | 0.038 | 373.56 | **20h 16m** (`20.26h`) | **~20h 29m** (`20.48h`) | **`-0.22h`** |
 | **`v0.1.5`** | `local_execroot` | 616.49 | 12.1 | 17.993 | 368.99 | **28h 30m** (`28.50h`) | **28h 51m** (`28.85h`) | **`-0.35h`** |
 | **`v0.1.6`** | `tmpfs_sandbox` | 213.01 | 12.4 | 18.546 | 371.17 | **31h 12m** (`31.20h`) | **31h 07m** (`31.11h`) | **`+0.09h`** |
+| **`v0.1.7`** | `local_execroot` | 136.50 | 12.0 *(P=8: 235.3)* | **0.042** | 354.11 | **24h 01m** (`24.02h`) | **41h 19m** (`41.32h`) | **`-17.30h`** *(no `0021`)* |
 | **Debian 12 KVM** *(Linux ref, 16 vCPU)* | `tmpfs_sandbox` | **393.00** *(ext4)* | **1,551.6** | **0.152** | **604.05** | **3h 47m** (`3.78h`) | **40m 33s** (`0.68h`) | — |
 
 *Comparison vs Linux KVM (`v0.1.6` ÷ Linux)*: Metadata storm (`tmpfs_sandbox`) **1.8× slower**, TLB `mmap/munmap` (`P=16`) **125× slower**, `/proc` p99 **122× slower**, `/mnt` C compile **1.6× slower**, overall Tier 2 estimate **8.3× slower**.
