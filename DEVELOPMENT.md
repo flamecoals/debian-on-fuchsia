@@ -440,17 +440,18 @@ Applied in order with `git am` on top of fuchsia.git `2c695788c22`:
 | `0017` [starnix] Mount persistent /data/persist at /mnt in docker containers | Requests optional `data` storage at `/data` and mounts `/mnt:remotefs:/data/persist:nodev,relatime,nofail` in `gen_docker_container`, giving containers persistent, executable Fxfs storage that scales transparently when `fxfs.qcow2` is resized |
 | `0018` [starnix] Support execve on multi-threaded processes | Implements `ThreadGroup::dethread_for_exec()` and calls it from `CurrentTask::exec()` when `tasks_count() > 1` instead of returning `EINVAL`. Terminates sibling threads, rejects concurrent `add_task()`, and waits killably on `lifecycle_waiters` (`TaskRemoved`) before `finish_exec()`, unblocking multi-threaded Go binaries (`rules_go` `filterbuildid`) that call `execve(2)` |
 | `0019` [starnix] Return ENOTSUP for POSIX ACL xattrs | Returns `ENOTSUP` from `FsNode::check_xattr_access()` for `system.posix_acl_{access,default}` instead of requiring `CAP_SYS_ADMIN` or falling through to raw xattr storage. Fixes GNU `cp -p` failing with `EPERM` for non-root users on `remotefs` (Fxfs) and stripping file modes to `0700+`/`0600+` for root on `tmpfs` (breaking `mmdebstrap` `usrmerge` and `base-files`) |
-| `0020` [build] Cap local release rustc_binary concurrency by CPU and RAM | Caps `build/toolchain/get_concurrent_jobs.py`'s `highmem` pool by `max(1, cpu_cap // 4)` in addition to RAM (`highmem = 4` on 16 vCPUs) and assigns local release `rustc_binary` targets to `//build/config:highmem` so Ninja does not oversubscribe fat-LTO links |
+| `0020` [build] Cap local release Rust link concurrency by CPU and RAM | Caps `build/toolchain/get_concurrent_jobs.py`'s `highmem` pool by `max(1, cpu_cap // 4)` in addition to RAM (`highmem = 4` on 16 vCPUs) and assigns local release `rustc_binary`, `rustc_cdylib`, `rustc_dylib`, and `rustc_staticlib` targets to `//build/config:highmem` so Ninja does not oversubscribe fat-LTO links |
 | `0021` [starnix] Mount /mnt with noatime,nosuid in docker containers | Mounts persistent `/mnt` (`remotefs:/data/persist`) with `noatime,nosuid` instead of `relatime` to avoid per-read atime metadata write amplification |
 | `0022` Avoid acquiring mm.state lock in `/proc/<pid>/{stat,cmdline}` | Reads `/proc/<pid>/stat` and `cmdline` via lock-free atomics/snapshots instead of contending on `mm.state` during multi-threaded builds and fat-LTO waves |
 | `0023` Implement KVM `STEAL_TIME` and `PV_TLB_FLUSH` | Enables KVM paravirtualized steal-time and TLB flush in Zircon x86 so preempted vCPUs skip synchronous shootdown IPIs |
 | `0024` [zircon] Add local-only fast path in `mp::sync_exec_raw` | Skips global IPI lock and cross-CPU signaling when `MpIpiTarget::Mask` targets only the current CPU |
 | `0025` [build][bazel] Remove unconditional `unix_digest_hash_attribute_name` | Drops `startup --unix_digest_hash_attribute_name` from `template.bazelrc` to avoid per-file `getxattr`/`setxattr` FIDL calls on Fxfs/`remotefs` |
 | `0026` [build][bazel] Disable unconditional `--config=_profiling` | Disables unconditional Bazel `--config=_profiling` in `generate_invocation_bazelrc.py` to avoid trace/profile serialization overhead on every invocation |
+| `0027` [starnix] Raise default container `dirent_cache_size` to 32768 | Raises Starnix's default container `dirent_cache_size` from `2048` to `32768` in `container_config.shard.cml` so deep build trees do not thrash parent directory dentries and trigger uncached Fxfs FIDL IPC storms |
 
 Patches `0001` to `0004` are based on earlier Fuchsia work, ported to the
 pinned revision; each commit message says what changed. `0005` to
-`0026` were written for this repo. Two earlier patches — counting threads in
+`0027` were written for this repo. Two earlier patches — counting threads in
 `/proc/<pid>/task`'s link count (former `0010`) and naming the `intel-hda` QEMU
 codec component `qemu-audio-codec` (former `0011`) — were fixed upstream and
 dropped.

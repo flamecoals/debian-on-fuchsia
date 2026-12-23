@@ -1,0 +1,32 @@
+From 4bf14933da7e41c57fd036ea13915cfb1e1b4a73 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Date: Tue, 22 Dec 2026 16:43:29 -0800
+Subject: [PATCH 27/27] [starnix] Raise default container dirent_cache_size to
+ 32768
+
+Raise the default container dirent_cache_size from 2048 to 32768 in
+container_config.shard.cml so deep build trees (such as self-hosted
+Fuchsia builds) do not thrash parent directory dentries and trigger
+uncached Fxfs FIDL IPC storms.
+
+Change-Id: I7bfc00b0ffa35f77a252053510f22dfec99c7025
+---
+ src/starnix/containers/container_config.shard.cml | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/starnix/containers/container_config.shard.cml b/src/starnix/containers/container_config.shard.cml
+index 1ddf666e1ec..3cf9ef0f736 100644
+--- a/src/starnix/containers/container_config.shard.cml
++++ b/src/starnix/containers/container_config.shard.cml
+@@ -43,7 +43,7 @@
+             config: "fuchsia.starnix.config.container.DirentCacheSize",
+             key: "dirent_cache_size",
+             type: "uint32",
+-            default: 2048,
++            default: 32768,
+             availability: "transitional",
+         },
+         {
+-- 
+2.47.3
+
