@@ -7,9 +7,9 @@
       .axis-label { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
       .tick { font: 400 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #59636e; }
       .x-label { font: 600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
-      .x-date { font: 500 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #59636e; }
-      .x-sub { font: 400 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #59636e; }
-      .bar-val { font: 600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
+      .x-date { font: 500 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #59636e; }
+      .x-sub { font: 400 10px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #59636e; }
+      .bar-val { font: 600 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
       .grid { stroke: #eaeef2; stroke-width: 1; }
       .axis { stroke: #8c959f; stroke-width: 1.2; }
       .ref-line { stroke: #1a7f37; stroke-width: 2.2; stroke-dasharray: 6 4; }
@@ -57,41 +57,48 @@
   <line class="axis" x1="90" y1="105" x2="90" y2="355"/>
   <text class="axis-label" transform="translate(28, 230) rotate(-90)" text-anchor="middle">Clean Build Time (hours)</text>
 
-  <!-- Bars (bar width = 80, centers at 155, 285, 415, 545, 675) -->
+  <!-- Bars (bar width = 68, centers at 144, 252, 360, 468, 576, 684) -->
   <!-- v0.1.3: 35h 43m = 35.72h => height = 178.6, y = 176.4 -->
-  <rect x="115" y="176.4" width="80" height="178.6" rx="4" ry="4" fill="#6e7781"/>
-  <text class="bar-val" x="155" y="168" text-anchor="middle">35h 43m</text>
-  <text class="x-label" x="155" y="376" text-anchor="middle">v0.1.3</text>
-  <text class="x-date" x="155" y="391" text-anchor="middle">2026-12-13</text>
-  <text class="x-sub" x="155" y="406" text-anchor="middle">Baseline (-j 6)</text>
+  <rect x="110" y="176.4" width="68" height="178.6" rx="4" ry="4" fill="#6e7781"/>
+  <text class="bar-val" x="144" y="168" text-anchor="middle">35h 43m</text>
+  <text class="x-label" x="144" y="376" text-anchor="middle">v0.1.3</text>
+  <text class="x-date" x="144" y="391" text-anchor="middle">2026-12-13</text>
+  <text class="x-sub" x="144" y="405" text-anchor="middle">Baseline (-j 6)</text>
 
   <!-- v0.1.4: 20h 29m = 20.48h => height = 102.4, y = 252.6 -->
-  <rect x="245" y="252.6" width="80" height="102.4" rx="4" ry="4" fill="#0969da"/>
-  <text class="bar-val" x="285" y="244" text-anchor="middle">20h 29m</text>
-  <text class="x-label" x="285" y="376" text-anchor="middle">v0.1.4</text>
-  <text class="x-date" x="285" y="391" text-anchor="middle">2026-12-14</text>
-  <text class="x-sub" x="285" y="406" text-anchor="middle">tmpfs + PV_TLB</text>
+  <rect x="218" y="252.6" width="68" height="102.4" rx="4" ry="4" fill="#218bff"/>
+  <text class="bar-val" x="252" y="244" text-anchor="middle">20h 29m</text>
+  <text class="x-label" x="252" y="376" text-anchor="middle">v0.1.4</text>
+  <text class="x-date" x="252" y="391" text-anchor="middle">2026-12-14</text>
+  <text class="x-sub" x="252" y="405" text-anchor="middle">tmpfs + PV_TLB</text>
 
   <!-- v0.1.5: 28h 51m = 28.85h => height = 144.3, y = 210.7 -->
-  <rect x="375" y="210.7" width="80" height="144.3" rx="4" ry="4" fill="#54aeff"/>
-  <text class="bar-val" x="415" y="202" text-anchor="middle">28h 51m</text>
-  <text class="x-label" x="415" y="376" text-anchor="middle">v0.1.5</text>
-  <text class="x-date" x="415" y="391" text-anchor="middle">2026-12-16</text>
-  <text class="x-sub" x="415" y="406" text-anchor="middle">local + highmem=4</text>
+  <rect x="326" y="210.7" width="68" height="144.3" rx="4" ry="4" fill="#54aeff"/>
+  <text class="bar-val" x="360" y="202" text-anchor="middle">28h 51m</text>
+  <text class="x-label" x="360" y="376" text-anchor="middle">v0.1.5</text>
+  <text class="x-date" x="360" y="391" text-anchor="middle">2026-12-16</text>
+  <text class="x-sub" x="360" y="405" text-anchor="middle">local + highmem</text>
 
   <!-- v0.1.6: 31h 07m = 31.12h => height = 155.6, y = 199.4 -->
-  <rect x="505" y="199.4" width="80" height="155.6" rx="4" ry="4" fill="#8250df"/>
-  <text class="bar-val" x="545" y="191" text-anchor="middle">31h 07m</text>
-  <text class="x-label" x="545" y="376" text-anchor="middle">v0.1.6</text>
-  <text class="x-date" x="545" y="391" text-anchor="middle">2026-12-16</text>
-  <text class="x-sub" x="545" y="406" text-anchor="middle">tmpfs + highmem=4</text>
+  <rect x="434" y="199.4" width="68" height="155.6" rx="4" ry="4" fill="#8250df"/>
+  <text class="bar-val" x="468" y="191" text-anchor="middle">31h 07m</text>
+  <text class="x-label" x="468" y="376" text-anchor="middle">v0.1.6</text>
+  <text class="x-date" x="468" y="391" text-anchor="middle">2026-12-16</text>
+  <text class="x-sub" x="468" y="405" text-anchor="middle">tmpfs + highmem</text>
 
   <!-- v0.1.7: 41h 19m = 41.32h => height = 206.6, y = 148.4 -->
-  <rect x="635" y="148.4" width="80" height="206.6" rx="4" ry="4" fill="#bf8700"/>
-  <text class="bar-val" x="675" y="140" text-anchor="middle">41h 19m</text>
-  <text class="x-label" x="675" y="376" text-anchor="middle">v0.1.7</text>
-  <text class="x-date" x="675" y="391" text-anchor="middle">2026-12-20</text>
-  <text class="x-sub" x="675" y="406" text-anchor="middle">no 0021, Bazel -j16</text>
+  <rect x="542" y="148.4" width="68" height="206.6" rx="4" ry="4" fill="#bf8700"/>
+  <text class="bar-val" x="576" y="140" text-anchor="middle">41h 19m</text>
+  <text class="x-label" x="576" y="376" text-anchor="middle">v0.1.7</text>
+  <text class="x-date" x="576" y="391" text-anchor="middle">2026-12-20</text>
+  <text class="x-sub" x="576" y="405" text-anchor="middle">no 0021, -j16</text>
+
+  <!-- v0.1.8: 20h 01m = 20.01h => height = 100.1, y = 254.9 -->
+  <rect x="650" y="254.9" width="68" height="100.1" rx="4" ry="4" fill="#0969da"/>
+  <text class="bar-val" x="684" y="246" text-anchor="middle">20h 01m</text>
+  <text class="x-label" x="684" y="376" text-anchor="middle">v0.1.8</text>
+  <text class="x-date" x="684" y="391" text-anchor="middle">2026-12-22</text>
+  <text class="x-sub" x="684" y="405" text-anchor="middle">dirent32k + -j8</text>
 
   <!-- Debian 12 KVM horizontal reference line: 40m 33s = 0.68h => y = 355 - 3.4 = 351.6 -->
   <line class="ref-line" x1="90" y1="351.6" x2="740" y2="351.6"/>
