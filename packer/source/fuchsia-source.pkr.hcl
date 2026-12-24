@@ -52,11 +52,11 @@ variable "user" {
 }
 
 // Integration commit to check out, for reproducible builds. Empty follows the
-// latest commit. Keep in sync with ../build-x64: 77fd94b6 pins fuchsia.git at
-// 2c695788c22 (2026-12-10), which the patches in ../../patches apply to.
+// latest commit. Keep in sync with ../build-x64: d448914b pins fuchsia.git at
+// 5640221c499 (2026-12-23), which the patches in ../../patches apply to.
 variable "integration_revision" {
   type    = string
-  default = "77fd94b6ef4aaa63ee9a8a8c0b93a0faa0d85ec2"
+  default = "d448914bbd76238e9d0a9c96d9c6f41b70b03bcf"
 }
 
 // Connect over an IAP TCP tunnel instead of the VM's external IP. Needed in

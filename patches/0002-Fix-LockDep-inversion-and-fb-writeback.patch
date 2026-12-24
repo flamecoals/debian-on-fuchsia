@@ -1,7 +1,7 @@
-From 73d5032a495ebfd5a39f63d25cbbe803fb02f953 Mon Sep 17 00:00:00 2001
+From 3745a9a22e598c848e6cfa7365c9559e6f458d18 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Thu, 10 Dec 2026 23:03:16 -0800
-Subject: [PATCH 02/14] [starnix] Fix LockDep inversion and fb writeback
+Subject: [PATCH 02/25] Fix LockDep inversion and fb writeback
 
 Add FBIOPUT_VSCREENINFO writeback and stride calculation to the
 Starnix framebuffer module, and add standard x86_64 CPU flags to
@@ -412,3 +412,6 @@ index 2827f711b19..004ee9b23b2 100644
              #[cfg(target_arch = "aarch64")]
              {
                  arm64_write_features(sink, current_task.kernel().hwcaps.arch64)?;
+-- 
+2.47.3
+

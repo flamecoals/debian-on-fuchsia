@@ -1,7 +1,7 @@
-From 7b95645f8d8d0f7c949fec7adea4d16ae2ccf678 Mon Sep 17 00:00:00 2001
+From 3ff294ff0bbaf459b468ff3fb843fc75cff8f258 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Thu, 10 Dec 2026 23:03:16 -0800
-Subject: [PATCH 03/14] [starnix] Enable graphical container session
+Subject: [PATCH 03/25] Enable graphical container session
 
 To run an unmodified graphical Linux desktop (such as Xorg or Wayland
 inside a Debian container) on Fuchsia workbench, the container requires
@@ -69,10 +69,10 @@ index 1ba9efcef9e..0b6c4fd10ad 100644
    }
  }
 diff --git a/src/starnix/runner/meta/starnix_runner.cml b/src/starnix/runner/meta/starnix_runner.cml
-index 837067e3363..9b23755b480 100644
+index 394960af2bd..769e4fe58a8 100644
 --- a/src/starnix/runner/meta/starnix_runner.cml
 +++ b/src/starnix/runner/meta/starnix_runner.cml
-@@ -188,6 +188,15 @@
+@@ -189,6 +189,15 @@
              to: [ "#kernels" ],
              availability: "optional",
          },
@@ -89,7 +89,7 @@ index 837067e3363..9b23755b480 100644
              protocol: [ "fuchsia.starnix.runner.Manager" ],
              from: "self",
 diff --git a/src/starnix/runner/meta/starnix_runner.core_shard.cml b/src/starnix/runner/meta/starnix_runner.core_shard.cml
-index 1ec907d11fe..8dc93db13dd 100644
+index ed183a3c87d..0c3254ba475 100644
 --- a/src/starnix/runner/meta/starnix_runner.core_shard.cml
 +++ b/src/starnix/runner/meta/starnix_runner.core_shard.cml
 @@ -21,6 +21,13 @@
@@ -169,3 +169,6 @@ index 339c0836974..61a165af583 100644
              "kernel_cmdline": "",
              "mounts": mounts,
              "name": container_name,
+-- 
+2.47.3
+

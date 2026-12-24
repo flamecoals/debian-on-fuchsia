@@ -1,8 +1,7 @@
-From 2aa29f4c03c9c8fcbda5174a27e906d463bf4d13 Mon Sep 17 00:00:00 2001
+From 58240fc6b783089398be083ea0ee4113b1ba201b Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Thu, 10 Dec 2026 23:03:38 -0800
-Subject: [PATCH 09/14] [starnix] Add an XRGB8888 (BGRA) framebuffer pixel
- format
+Subject: [PATCH 09/25] Add an XRGB8888 (BGRA) framebuffer pixel format
 
 The framebuffer is R8G8B8A8: red in the low byte (`red.offset = 0`).
 Xorg's fbdev driver follows that for its default visual, so programs
@@ -47,7 +46,7 @@ index 0b6c4fd10ad..81a186336d9 100644
        "rootfs_rw",
      ]
 diff --git a/src/starnix/kernel/runner/src/features.rs b/src/starnix/kernel/runner/src/features.rs
-index ab163df2fc8..eb595e9effe 100644
+index d58ed74d394..d011e9516d5 100644
 --- a/src/starnix/kernel/runner/src/features.rs
 +++ b/src/starnix/kernel/runner/src/features.rs
 @@ -205,6 +205,12 @@ pub fn parse_features(
@@ -274,3 +273,6 @@ index 8cea2ae5349..97cf7e93ffb 100644
                          FrameUsage::Cpu,
                          1,
                      )?;
+-- 
+2.47.3
+

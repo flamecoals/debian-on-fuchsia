@@ -1,7 +1,7 @@
-From 9f87d65175f6734b5c04e0205dd7ec7b4291d94f Mon Sep 17 00:00:00 2001
+From b7ca1f65bf72eeb9912a932b6db4b5d9b763eeb1 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Sun, 13 Dec 2026 22:04:30 -0800
-Subject: [PATCH 23/26] Implement KVM STEAL_TIME and PV_TLB_FLUSH
+Subject: [PATCH 21/25] Implement KVM STEAL_TIME and PV_TLB_FLUSH
 
 Enable per-CPU KVM steal time (MSR 0x4b564d03) when advertised by KVM
 and use KVM_FEATURE_PV_TLB_FLUSH in MmuPolicy::tlb_invalidate_impl() to
@@ -19,7 +19,7 @@ Change-Id: If5d56b9acf587804a9d6ed44f0b6b764f8ba3b41
  6 files changed, 203 insertions(+), 7 deletions(-)
 
 diff --git a/zircon/kernel/arch/x86/src/feature.rs b/zircon/kernel/arch/x86/src/feature.rs
-index 3672cdc155d..f576aa2f953 100644
+index 46bd68742fc..1a9cd9cd351 100644
 --- a/zircon/kernel/arch/x86/src/feature.rs
 +++ b/zircon/kernel/arch/x86/src/feature.rs
 @@ -186,6 +186,8 @@ static HYPERVISOR_HAS_PV_CLOCK: BootStatic<bool> = BootStatic::new(false);
@@ -116,10 +116,10 @@ index 3672cdc155d..f576aa2f953 100644
  }
  
 diff --git a/zircon/kernel/arch/x86/src/mmu.rs b/zircon/kernel/arch/x86/src/mmu.rs
-index 262d5ec132b..e49238faa6a 100644
+index a77d197fb7a..55a16a22df1 100644
 --- a/zircon/kernel/arch/x86/src/mmu.rs
 +++ b/zircon/kernel/arch/x86/src/mmu.rs
-@@ -1119,10 +1119,33 @@ impl MmuPolicy {
+@@ -1144,10 +1144,33 @@ impl MmuPolicy {
              // canonical by caller precondition).
              unsafe { action.execute_local() };
          };
@@ -158,10 +158,10 @@ index 262d5ec132b..e49238faa6a 100644
  }
  
 diff --git a/zircon/kernel/arch/x86/src/pv.rs b/zircon/kernel/arch/x86/src/pv.rs
-index 37dae71542b..526974de70b 100644
+index f349f4bc810..57e41832c34 100644
 --- a/zircon/kernel/arch/x86/src/pv.rs
 +++ b/zircon/kernel/arch/x86/src/pv.rs
-@@ -11,11 +11,14 @@ use super::feature::{
+@@ -11,12 +11,15 @@ use super::feature::{
      X86_FEATURE_KVM_PV_CLOCK_STABLE, X86VendorList, x86_feature_test, x86_get_vendor,
  };
  use super::platform_access::MsrAccess;
@@ -171,6 +171,7 @@ index 37dae71542b..526974de70b 100644
 +    X86_MSR_KVM_STEAL_TIME_ENABLE,
 +};
  use crate::arch_rs as arch;
+ use crate::kernel::types::VAddr;
  use crate::vm::{page_state, physmap, pmm, vm};
  use core::ptr;
 -use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -178,7 +179,7 @@ index 37dae71542b..526974de70b 100644
  use kprint::kprintln;
  use lazy_init::LazyInit;
  use zx_status::Status;
-@@ -246,6 +249,133 @@ impl Drop for PvEoi {
+@@ -247,6 +250,133 @@ impl Drop for PvEoi {
      }
  }
  
@@ -246,7 +247,7 @@ index 37dae71542b..526974de70b 100644
 +        debug_assert!(!self.enabled.load(Ordering::Relaxed));
 +        debug_assert!(self.state_paddr.load(Ordering::Relaxed) == 0);
 +
-+        let va = (&self.state as *const KvmStealTime).cast::<core::ffi::c_void>();
++        let va = VAddr(ptr::from_ref(&self.state).addr());
 +        let paddr = vm::vaddr_to_paddr(va).0;
 +        debug_assert!(paddr != 0);
 +        debug_assert!(paddr.is_multiple_of(64));
@@ -313,10 +314,10 @@ index 37dae71542b..526974de70b 100644
  ///
  /// This function should only be called by CPU 0.
 diff --git a/zircon/kernel/arch/x86/src/registers.rs b/zircon/kernel/arch/x86/src/registers.rs
-index a48272ce6e3..337765c8e0c 100644
+index 2230c1ed074..5fb1b48f6b3 100644
 --- a/zircon/kernel/arch/x86/src/registers.rs
 +++ b/zircon/kernel/arch/x86/src/registers.rs
-@@ -189,6 +189,8 @@ pub const X86_MSR_AMD_TOP_MEM: u32 = 0xc001001a; /* AMD Top of Memory */
+@@ -188,6 +188,8 @@ pub const X86_MSR_AMD_TOP_MEM: u32 = 0xc001001a; /* AMD Top of Memory */
  pub const X86_MSR_AMD_TOP_MEM2: u32 = 0xc001001d; /* AMD Top of Memory 2 */
  
  // KVM MSRs
@@ -326,10 +327,10 @@ index a48272ce6e3..337765c8e0c 100644
  pub const X86_MSR_KVM_PV_EOI_EN_ENABLE: u64 = 1 << 0;
  
 diff --git a/zircon/kernel/platform/pc/interrupts.rs b/zircon/kernel/platform/pc/interrupts.rs
-index 5e0875b6104..49847d3569a 100644
+index 0c2a4ba88e2..c4751b13ed2 100644
 --- a/zircon/kernel/platform/pc/interrupts.rs
 +++ b/zircon/kernel/platform/pc/interrupts.rs
-@@ -380,6 +380,10 @@ pub extern "C" fn shutdown_interrupts_curr_cpu() {
+@@ -396,6 +396,10 @@ pub extern "C" fn shutdown_interrupts_curr_cpu() {
          let mut msr_access = crate::arch_rs::x86::platform_access::RealMsrAccess {};
          crate::arch_rs::x86::pv::PvEoi::get().disable(&mut msr_access);
      }
@@ -341,7 +342,7 @@ index 5e0875b6104..49847d3569a 100644
      // TODO(maniscalco): Walk interrupt redirection entries and make sure nothing targets this CPU.
  }
 diff --git a/zircon/kernel/platform/pc/platform.rs b/zircon/kernel/platform/pc/platform.rs
-index d2ae5006cff..53d4c75bee6 100644
+index cba2a3e3895..e2ef1690ce3 100644
 --- a/zircon/kernel/platform/pc/platform.rs
 +++ b/zircon/kernel/platform/pc/platform.rs
 @@ -8,7 +8,7 @@
@@ -353,7 +354,7 @@ index d2ae5006cff..53d4c75bee6 100644
  use crate::arch_rs::x86::smp::{x86_bringup_aps, x86_init_smp};
  use crate::kernel::cpu_distance_map::CpuDistanceMap;
  use crate::kernel::mp::SMP_MAX_CPUS;
-@@ -493,6 +493,7 @@ pub unsafe fn platform_init() {
+@@ -480,6 +480,7 @@ pub unsafe fn platform_init() {
  
      // Initialize all PvEoi instances and SMBIOS information prior to starting secondary CPUs.
      PvEoi::init_all();

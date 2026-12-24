@@ -1,7 +1,7 @@
-From 3540b49e14c50d96731842fead1a080413e339f6 Mon Sep 17 00:00:00 2001
+From cd31a99b02df78a45b13089756cc6eba08c5f6b6 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Sun, 20 Dec 2026 13:46:40 -0800
-Subject: [PATCH 24/26] [zircon] Add local-only fast path in mp::sync_exec_raw
+Subject: [PATCH 22/25] Add local-only fast path in mp::sync_exec_raw
 
 Skip global IPI lock and cross-CPU signaling when MpIpiTarget::Mask
 targets only the current CPU.
@@ -12,10 +12,10 @@ Change-Id: I0378f80663913d254846f01e67eab8063d44f2f8
  1 file changed, 13 insertions(+)
 
 diff --git a/zircon/kernel/kernel/mp.rs b/zircon/kernel/kernel/mp.rs
-index e3ea7cb6936..a6c10479d3e 100644
+index 7ac6ecd5242..1e480bdaa4b 100644
 --- a/zircon/kernel/kernel/mp.rs
 +++ b/zircon/kernel/kernel/mp.rs
-@@ -455,6 +455,19 @@ pub unsafe fn sync_exec_raw(
+@@ -440,6 +440,19 @@ unsafe fn sync_exec_inner(target: MpIpiTarget, mut mask: cpu_mask_t, task: &&(dy
  
      let local_cpu = curr_cpu_num();
  
@@ -24,7 +24,7 @@ index e3ea7cb6936..a6c10479d3e 100644
 +            let _apd = AutoPreemptDisabler::new();
 +            let previous_blocking_disallowed = blocking_disallowed();
 +            set_blocking_disallowed(true);
-+            unsafe { task(context) };
++            task();
 +            set_blocking_disallowed(previous_blocking_disallowed);
 +        }
 +        libarch::thread_memory_barrier();
@@ -34,7 +34,7 @@ index e3ea7cb6936..a6c10479d3e 100644
 +
      // Create tasks to enqueue (we need one per target due to each containing
      // a linked list node).
-     let sync_context =
+     let sync_context = MpSyncContext {
 -- 
 2.47.3
 

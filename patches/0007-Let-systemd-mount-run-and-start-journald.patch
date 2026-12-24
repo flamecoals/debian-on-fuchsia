@@ -1,7 +1,7 @@
-From cfe587ba656fadebbaaecc4bc50f5dc0fdd05f14 Mon Sep 17 00:00:00 2001
+From 77f84c715040f7f64f9049ea8ab121f19bac8977 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Thu, 10 Dec 2026 23:03:24 -0800
-Subject: [PATCH 07/14] [starnix] Let systemd mount /run and start journald
+Subject: [PATCH 07/25] Let systemd mount /run and start journald
 
 Two gaps stopped Debian's systemd (252) from booting as a container's
 init:
@@ -22,26 +22,24 @@ Test: fx build (starnix_uapi and starnix_core unit tests updated:
 Test: Debian bookworm with /sbin/init as the stardev init boots to
   graphical.target in ffx emu; systemd-journald runs.
 ---
- .../kernel/core/vfs/socket/socket_unix.rs     | 53 ++++++++++++++++++-
+ .../kernel/core/vfs/socket/socket_unix.rs     | 51 ++++++++++++++++++-
  src/starnix/lib/starnix_uapi/src/file_mode.rs | 11 ++--
- 2 files changed, 57 insertions(+), 7 deletions(-)
+ 2 files changed, 56 insertions(+), 6 deletions(-)
 
 diff --git a/src/starnix/kernel/core/vfs/socket/socket_unix.rs b/src/starnix/kernel/core/vfs/socket/socket_unix.rs
-index ad33d88cdf6..43266c42a08 100644
+index 4404ad1e9cb..20654ba53cb 100644
 --- a/src/starnix/kernel/core/vfs/socket/socket_unix.rs
 +++ b/src/starnix/kernel/core/vfs/socket/socket_unix.rs
-@@ -42,8 +42,8 @@ use starnix_uapi::vfs::FdEvents;
+@@ -45,7 +45,7 @@ use starnix_uapi::vfs::FdEvents;
  use starnix_uapi::{
      __sk_buff, FIONREAD, SO_ACCEPTCONN, SO_ATTACH_BPF, SO_BROADCAST, SO_ERROR, SO_KEEPALIVE,
-     SO_LINGER, SO_NO_CHECK, SO_PASSCRED, SO_PASSSEC, SO_PEERCRED, SO_PEERSEC, SO_RCVBUF,
--    SO_REUSEADDR, SO_REUSEPORT, SO_SNDBUF, SOL_SOCKET, errno, error, gid_t, socklen_t, uapi, ucred,
--    uid_t,
-+    SO_REUSEADDR, SO_REUSEPORT, SO_SNDBUF, SO_TIMESTAMP, SOL_SOCKET, errno, error, gid_t,
-+    socklen_t, uapi, ucred, uid_t,
+     SO_LINGER, SO_NO_CHECK, SO_PASSCRED, SO_PASSSEC, SO_PEERSEC, SO_RCVBUF, SO_REUSEADDR,
+-    SO_REUSEPORT, SO_SNDBUF, SOL_SOCKET, errno, error, socklen_t, uapi, ucred, uid_t,
++    SO_REUSEPORT, SO_SNDBUF, SO_TIMESTAMP, SOL_SOCKET, errno, error, socklen_t, uapi, ucred, uid_t,
  };
+ use std::mem::replace;
  use std::sync::Arc;
- use zerocopy::IntoBytes;
-@@ -195,6 +195,11 @@ struct UnixSocketInner {
+@@ -238,6 +238,11 @@ struct UnixSocketInner {
      /// See SO_KEEPALIVE.
      keepalive: bool,
  
@@ -53,7 +51,7 @@ index ad33d88cdf6..43266c42a08 100644
      /// See SO_ATTACH_BPF.
      bpf_program: Option<UnixSocketFilter>,
  
-@@ -264,6 +269,7 @@ impl UnixSocket {
+@@ -360,6 +365,7 @@ impl UnixSocket {
                  reuseaddr: false,
                  reuseport: false,
                  keepalive: false,
@@ -61,7 +59,7 @@ index ad33d88cdf6..43266c42a08 100644
                  bpf_program: None,
                  credentials: None,
                  state: UnixSocketState::Disconnected,
-@@ -567,6 +573,16 @@ impl UnixSocket {
+@@ -694,6 +700,16 @@ impl UnixSocket {
          inner.broadcast = broadcast;
      }
  
@@ -78,7 +76,7 @@ index ad33d88cdf6..43266c42a08 100644
      fn get_no_check(&self) -> bool {
          let inner = self.lock();
          inner.no_check
-@@ -1294,6 +1310,10 @@ impl SocketOps for UnixSocket {
+@@ -1435,6 +1451,10 @@ impl SocketOps for UnixSocket {
                      let keepalive: u32 = optval.read(current_task)?;
                      self.set_keepalive(keepalive != 0);
                  }
@@ -89,7 +87,7 @@ index ad33d88cdf6..43266c42a08 100644
                  SO_ATTACH_BPF => {
                      let fd: FdNumber = optval.read(current_task)?;
                      let object = get_bpf_object(current_task, fd)?;
-@@ -1347,6 +1367,7 @@ impl SocketOps for UnixSocket {
+@@ -1487,6 +1507,7 @@ impl SocketOps for UnixSocket {
                  SO_REUSEADDR => Ok((self.get_reuseaddr() as u32).as_bytes().to_vec()),
                  SO_REUSEPORT => Ok((self.get_reuseport() as u32).as_bytes().to_vec()),
                  SO_KEEPALIVE => Ok((self.get_keepalive() as u32).as_bytes().to_vec()),
@@ -97,7 +95,7 @@ index ad33d88cdf6..43266c42a08 100644
                  // Per `socket(7)`:
                  // > `SO_ERROR`: Get and clear the pending socket error. This socket option is
                  // > read-only. Expects an integer.
-@@ -1793,6 +1814,34 @@ mod tests {
+@@ -1940,6 +1961,34 @@ mod tests {
          .await;
      }
  
@@ -130,7 +128,7 @@ index ad33d88cdf6..43266c42a08 100644
 +    }
 +
      #[::fuchsia::test]
-     async fn test_datagram_socket_disconnect_af_unspec() {
+     async fn test_bind_socket_retains_fs_node_until_close() {
          spawn_kernel_and_run(async |current_task| {
 diff --git a/src/starnix/lib/starnix_uapi/src/file_mode.rs b/src/starnix/lib/starnix_uapi/src/file_mode.rs
 index b4d9ea3e88b..a57efc8ca76 100644
@@ -169,3 +167,6 @@ index b4d9ea3e88b..a57efc8ca76 100644
          assert!(FileMode::from_string(b"\x80".into()).is_err());
          assert!(FileMode::from_string(b"0999".into()).is_err());
      }
+-- 
+2.47.3
+

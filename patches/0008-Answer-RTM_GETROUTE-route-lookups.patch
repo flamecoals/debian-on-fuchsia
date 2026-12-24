@@ -1,7 +1,7 @@
-From 5cbe744514b6f8250b33a924ed86c41ae28f6252 Mon Sep 17 00:00:00 2001
+From 898bf7dce7c984055379b7cd5feb9f378184ab26 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Thu, 10 Dec 2026 23:03:24 -0800
-Subject: [PATCH 08/14] [netlink] Answer RTM_GETROUTE route lookups
+Subject: [PATCH 08/25] Answer RTM_GETROUTE route lookups
 
 A non-dump RTM_GETROUTE request with an RTA_DST attribute asks which
 route packets to that address take (`ip route get ADDRESS`). Netlink
@@ -46,7 +46,7 @@ index b4c824de151..d22a1f73b23 100644
          pub(crate) const ENOENT: Errno = Errno::new(libc::ENOENT).unwrap();
          pub(crate) const ENOTSUP: Errno = Errno::new(libc::ENOTSUP).unwrap();
 diff --git a/src/connectivity/network/netlink/src/protocol_family.rs b/src/connectivity/network/netlink/src/protocol_family.rs
-index 356c580c7e3..57a555715bd 100644
+index a6380f217a2..eff5213e242 100644
 --- a/src/connectivity/network/netlink/src/protocol_family.rs
 +++ b/src/connectivity/network/netlink/src/protocol_family.rs
 @@ -138,7 +138,7 @@ pub mod route {
@@ -58,7 +58,7 @@ index 356c580c7e3..57a555715bd 100644
      use netlink_packet_route::{AddressFamily, RouteNetlinkMessage};
  
      use crate::client::AsyncWorkCompletionWaiter;
-@@ -1051,7 +1051,72 @@ pub mod route {
+@@ -1092,7 +1092,72 @@ pub mod route {
                          )),
                      }
                  }
@@ -132,7 +132,7 @@ index 356c580c7e3..57a555715bd 100644
                  GetRoute(ref message) if is_dump => {
                      match message.header.address_family {
                          AddressFamily::Unspec => {
-@@ -3455,6 +3520,57 @@ mod test {
+@@ -3577,6 +3642,57 @@ mod test {
          )
      }
  
@@ -191,7 +191,7 @@ index 356c580c7e3..57a555715bd 100644
      #[derive(Debug)]
      pub(crate) struct FakeRuleRequestResponse {
 diff --git a/src/connectivity/network/netlink/src/routes.rs b/src/connectivity/network/netlink/src/routes.rs
-index 4113f8902f9..81a2c830705 100644
+index 9580bb284cd..02bf9b21505 100644
 --- a/src/connectivity/network/netlink/src/routes.rs
 +++ b/src/connectivity/network/netlink/src/routes.rs
 @@ -58,6 +58,9 @@ pub(crate) const MAIN_ROUTE_TABLE_INDEX: NetlinkRouteTableIndex =
@@ -221,7 +221,7 @@ index 4113f8902f9..81a2c830705 100644
              RequestError::DeletionNotAllowed | RequestError::Unknown => Errno::ENOTSUP,
              RequestError::UnrecognizedInterface => Errno::ENODEV,
          }
-@@ -672,6 +678,64 @@ impl<I: fnet_routes_ext::FidlRouteIpExt + fnet_routes_ext::admin::FidlRouteAdmin
+@@ -700,6 +706,64 @@ impl<I: fnet_routes_ext::FidlRouteIpExt + fnet_routes_ext::admin::FidlRouteAdmin
          })
      }
  
@@ -286,7 +286,7 @@ index 4113f8902f9..81a2c830705 100644
      /// Handles a [`Request`].
      ///
      /// Returns a [`PendingRouteRequest`] if a route was updated and the caller
-@@ -727,6 +791,17 @@ impl<I: fnet_routes_ext::FidlRouteIpExt + fnet_routes_ext::admin::FidlRouteAdmin
+@@ -755,6 +819,17 @@ impl<I: fnet_routes_ext::FidlRouteIpExt + fnet_routes_ext::admin::FidlRouteAdmin
                              });
                          RequestHandled::Done(Ok(()), client, completer)
                      }
@@ -304,3 +304,6 @@ index 4113f8902f9..81a2c830705 100644
                  },
                  RouteRequestArgs::New(args) => {
                      match self.handle_new_route_request(route_tables, interfaces_proxy, args).await
+-- 
+2.47.3
+

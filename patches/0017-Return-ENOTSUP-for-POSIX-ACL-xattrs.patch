@@ -1,7 +1,7 @@
-From d6e79757a40e43e2c6ddab5cf95f1f620cda58be Mon Sep 17 00:00:00 2001
+From eb67c1ae0b12e4e91ca54fe614ed80c4d53b2558 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Sun, 13 Dec 2026 16:17:47 -0800
-Subject: [PATCH 19/19] [starnix] Return ENOTSUP for POSIX ACL xattrs
+Subject: [PATCH 17/25] Return ENOTSUP for POSIX ACL xattrs
 
 Return ENOTSUP from FsNode::check_xattr_access() for
 system.posix_acl_access and system.posix_acl_default rather than
@@ -18,10 +18,10 @@ Change-Id: Id37af898634261b397f4914a7a9945ba24747dcb
  1 file changed, 6 insertions(+)
 
 diff --git a/src/starnix/kernel/core/vfs/fs_node.rs b/src/starnix/kernel/core/vfs/fs_node.rs
-index 075b4bbd2d5..dc3bfaa67f8 100644
+index 714b27594dd..3b68e08cb2f 100644
 --- a/src/starnix/kernel/core/vfs/fs_node.rs
 +++ b/src/starnix/kernel/core/vfs/fs_node.rs
-@@ -3096,6 +3096,12 @@ impl FsNode {
+@@ -3455,6 +3455,12 @@ impl FsNode {
              // Trusted extended attributes require `CAP_SYS_ADMIN` to read or write.
              security::check_task_capable(current_task, CAP_SYS_ADMIN).map_err(enodata_if_read)?;
          } else if name.starts_with(XATTR_SYSTEM_PREFIX.to_bytes()) {

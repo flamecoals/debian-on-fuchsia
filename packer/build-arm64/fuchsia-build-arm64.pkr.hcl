@@ -70,7 +70,7 @@ variable "fx_set_args" {
 // Keep in sync with ../source and ../build-x64.
 variable "integration_revision" {
   type    = string
-  default = "77fd94b6ef4aaa63ee9a8a8c0b93a0faa0d85ec2"
+  default = "d448914bbd76238e9d0a9c96d9c6f41b70b03bcf"
 }
 
 // Debian suite of the container's root filesystem.

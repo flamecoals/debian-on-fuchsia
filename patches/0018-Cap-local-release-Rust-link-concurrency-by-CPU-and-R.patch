@@ -1,8 +1,7 @@
-From 8c9c49ad77cd633242b87b5345a496760441d4d9 Mon Sep 17 00:00:00 2001
+From 2c8a102ab9bca966a6c8a2c0bbe03e89f9123f6b Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Mon, 14 Dec 2026 22:38:32 -0800
-Subject: [PATCH 20/27] [build] Cap local release Rust link concurrency by CPU
- and RAM
+Subject: [PATCH 18/25] Cap local release Rust link concurrency by CPU and RAM
 
 Cap the highmem Ninja pool by cpu_count // 4 in addition to RAM in
 get_concurrent_jobs.py, and assign local release rustc_binary,
@@ -21,7 +20,7 @@ Change-Id: I6e5b36ddc6584452a23c117a31f76021b93c4f4b
  5 files changed, 14 insertions(+), 1 deletion(-)
 
 diff --git a/build/rust/rustc_binary.gni b/build/rust/rustc_binary.gni
-index a950c756bdb..0d1e329ce4f 100644
+index c02580e8ff5..13442f5946c 100644
 --- a/build/rust/rustc_binary.gni
 +++ b/build/rust/rustc_binary.gni
 @@ -344,6 +344,9 @@ template("rustc_binary") {
@@ -35,7 +34,7 @@ index a950c756bdb..0d1e329ce4f 100644
                             [
                               "allow_legacy_edition",
 diff --git a/build/rust/rustc_cdylib.gni b/build/rust/rustc_cdylib.gni
-index 54e299816b5..08bf122ac06 100644
+index 55c351bfbcd..70ca928606f 100644
 --- a/build/rust/rustc_cdylib.gni
 +++ b/build/rust/rustc_cdylib.gni
 @@ -262,6 +262,9 @@ template("rustc_cdylib") {
@@ -49,7 +48,7 @@ index 54e299816b5..08bf122ac06 100644
                             [
                               "allow_legacy_edition",
 diff --git a/build/rust/rustc_dylib.gni b/build/rust/rustc_dylib.gni
-index fb33acc2b72..54f3be4042c 100644
+index b781b421e11..6cbe529aa16 100644
 --- a/build/rust/rustc_dylib.gni
 +++ b/build/rust/rustc_dylib.gni
 @@ -169,6 +169,9 @@ template("rustc_dylib") {
@@ -63,7 +62,7 @@ index fb33acc2b72..54f3be4042c 100644
                             [
                               "applicable_licenses",
 diff --git a/build/rust/rustc_staticlib.gni b/build/rust/rustc_staticlib.gni
-index adab02f3b74..13e45775b69 100644
+index 2904201bad5..003a1354a50 100644
 --- a/build/rust/rustc_staticlib.gni
 +++ b/build/rust/rustc_staticlib.gni
 @@ -288,6 +288,9 @@ template("rustc_staticlib") {

@@ -169,7 +169,7 @@ Record timings next to the previous release's.
       bar is expected.
 - [ ] Firefox ESR opens Wikipedia and then at least two more pages, so its
       network stack doesn't hang after the first one (patch `0008`). Text is
-      drawn on arm64 (patch `0013`). The weaker-sandbox bar is expected.
+      drawn on arm64 (patch `0012`). The weaker-sandbox bar is expected.
 
 **Sound**
 
@@ -186,7 +186,7 @@ Record timings next to the previous release's.
       `GALLIUM_DRIVER=softpipe`. That's a known issue, not a regression.
 - [ ] `AUDIO=none ./run-qemu.sh` boots, with no sound card.
 - [ ] If tested on a Mac: sound plays through Core Audio and the system
-      doesn't reboot when the stream starts (patch `0014`).
+      doesn't reboot when the stream starts (patch `0013`).
 
 **Emulator bundle (x64 only)**
 

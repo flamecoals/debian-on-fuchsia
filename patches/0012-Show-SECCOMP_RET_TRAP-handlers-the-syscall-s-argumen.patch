@@ -1,8 +1,7 @@
-From 86ab27ca35aa68edc907e59f79f04026344592d4 Mon Sep 17 00:00:00 2001
+From fdc8d7e7a9d705ab73f39eb7d171643eed4294cc Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Thu, 10 Dec 2026 23:04:16 -0800
-Subject: [PATCH 13/14] [starnix] Show SECCOMP_RET_TRAP handlers the syscall's
- arguments
+Subject: [PATCH 12/25] Show SECCOMP_RET_TRAP handlers the syscall's arguments
 
 For a SECCOMP_RET_TRAP, Linux skips the syscall and rolls the return
 register back to its value at syscall entry (syscall_rollback()), so the
@@ -24,10 +23,10 @@ Test: a SECCOMP_RET_TRAP handler for getpriority(777, 0) sees x0 = 777
  1 file changed, 7 insertions(+), 1 deletion(-)
 
 diff --git a/src/starnix/kernel/core/task/seccomp.rs b/src/starnix/kernel/core/task/seccomp.rs
-index 640c6637fdd..0981abc40cc 100644
+index 74b3b919bfd..a3f35eb6545 100644
 --- a/src/starnix/kernel/core/task/seccomp.rs
 +++ b/src/starnix/kernel/core/task/seccomp.rs
-@@ -665,7 +665,13 @@ impl SeccompState {
+@@ -674,7 +674,13 @@ impl SeccompState {
                  );
  
                  send_standard_signal(current_task, siginfo);
@@ -42,3 +41,6 @@ index 640c6637fdd..0981abc40cc 100644
              }
              SeccompAction::UserNotif => {
                  if let Some(notifier) = result.filter.as_ref().and_then(|f| f.notifier.clone()) {
+-- 
+2.47.3
+

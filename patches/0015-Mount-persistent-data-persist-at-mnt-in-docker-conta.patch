@@ -1,8 +1,8 @@
-From 5346c2d760176654430d9400d4dfb67b3206dd5b Mon Sep 17 00:00:00 2001
+From 84fe59cb2fb90861a45ddcdbda794501f973a29e Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Sun, 13 Dec 2026 16:17:47 -0800
-Subject: [PATCH 17/19] [starnix] Mount persistent /data/persist at /mnt in
- docker containers
+Subject: [PATCH 15/25] Mount persistent /data/persist at /mnt in docker
+ containers
 
 Request optional storage capability "data" at /data and add a
 "/mnt:remotefs:/data/persist:nodev,relatime,nofail" mount in

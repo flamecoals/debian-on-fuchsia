@@ -248,13 +248,13 @@ both outputs):
 **By hand**, on a Linux x64 machine with a Fuchsia checkout:
 
 1. Check out the pinned revision: integration
-   `77fd94b6ef4aaa63ee9a8a8c0b93a0faa0d85ec2`, which pins fuchsia.git at
-   `2c695788c22`.
+   `d448914bbd76238e9d0a9c96d9c6f41b70b03bcf`, which pins fuchsia.git at
+   `5640221c499`.
 
    ```bash
    cd ~/fuchsia
    git -C integration fetch origin
-   git -C integration checkout --detach 77fd94b6ef4aaa63ee9a8a8c0b93a0faa0d85ec2
+   git -C integration checkout --detach d448914bbd76238e9d0a9c96d9c6f41b70b03bcf
    jiri -j=8 update -local-manifest-project=integration
    ```
 
@@ -386,7 +386,7 @@ Starnix has no ALSA devices (`/dev/snd`), so sound leaves the container over
 the network stack it shares with Fuchsia. PulseAudio runs system-wide
 (`/etc/pulse/system.pa`, `/etc/pulse/client.conf.d/starnix.conf`) with a null
 sink as the default, and serves the sink's monitor on a loopback TCP port. The
-audio bridge (patch `0012`, in the `stardev` package) connects to that port,
+audio bridge (patch `0011`, in the `stardev` package) connects to that port,
 and copies what it reads into the ring buffer of the first audio output that
 isn't a virtual-audio device, about 60 ms ahead of the hardware's read
 position. It writes silence when nothing arrives, and restarts after a 40 ms
@@ -397,7 +397,7 @@ The workbench product uses the audio device registry rather than
 intel-hda codec drivers are StreamConfig devices; so the bridge talks to the
 driver directly, through the `dev-audio-output` directory that `session_manager`
 offers the session. On QEMU, the device is an Intel HD Audio controller with
-QEMU's `hda-duplex` codec; arm64 didn't include the drivers before patch `0011`.
+QEMU's `hda-duplex` codec; arm64 didn't include the drivers before patch `0010`.
 Only playback is supported.
 
 Two workarounds keep long-running sound alive:
@@ -417,7 +417,7 @@ one failure in four before).
 
 ### The patches
 
-Applied in order with `git am` on top of fuchsia.git `2c695788c22`:
+Applied in order with `git am` on top of fuchsia.git `5640221c499`:
 
 | Patch | What it does |
 |---|---|
@@ -430,31 +430,31 @@ Applied in order with `git am` on top of fuchsia.git `2c695788c22`:
 | `0007` [starnix] Let systemd mount /run and start journald | `mode=` mount options are octal with or without a leading `0` (systemd mounts `/run` with `mode=755`), and Unix sockets accept `SO_TIMESTAMP` (systemd-journald exits without it) |
 | `0008` [netlink] Answer RTM_GETROUTE route lookups | A non-dump `RTM_GETROUTE` with `RTA_DST` (`ip route get ADDRESS`) got no reply. Firefox's HTTP/3 stack sends one for every QUIC connection and waits for the answer with a blocking read, which hung its socket thread after the first page. Netlink now looks the route up in its copy of the routing table |
 | `0009` [starnix] Add an XRGB8888 (BGRA) framebuffer pixel format | The framebuffer was `R8G8B8A8` (red in the low byte). Xorg's default visual follows it, but its GLX visuals assume XRGB8888, so anything drawn through OpenGL (SDL's default renderer, e.g. Chocolate Doom) had red and blue swapped. New `framebuffer:pixel_format=bgra` feature argument, used by `stardev` |
-| `0010` [starnix] Report missing paths when connecting Unix sockets | `connect()` to a missing socket path returned `ECONNREFUSED` instead of `ENOENT`. PulseAudio then took the path for a stale socket, failed to remove it, and didn't start its native protocol |
-| `0011` [boards] Provide Intel HD Audio on the arm64 board | Includes the intel-hda drivers in arm64 eng builds; QEMU's `virt` machine takes `-device intel-hda` on its PCI bus |
-| `0012` [starnix][stardev] Play the container's sound through Fuchsia | The audio bridge (see [Sound](#sound)), and the `dev-audio-output` route from `session_manager` to the session |
-| `0013` [starnix] Show SECCOMP_RET_TRAP handlers the syscall's arguments | For a seccomp `SECCOMP_RET_TRAP`, Linux shows the `SIGSYS` handler the registers from syscall entry; Starnix put the syscall number in the return register, which on arm64 is also the first argument (`x0`). Firefox's sandboxed content processes trap file opens and forward them, with the arguments from the signal frame, to a broker; on arm64 they couldn't open fonts and never drew pages. x64 wasn't affected |
-| `0014` [intel-hda] Don't memset or memcpy uncached DMA buffers | The stream's buffer descriptor list and the CORB/RIRB page are mapped uncached, which on arm64 is Device memory, where `memset`'s `DC ZVA` always raises an alignment fault. Configuring a stream crashed the driver host, and the system rebooted in a loop under Hypervisor.framework ([#1](https://github.com/flamecoals/debian-on-fuchsia/issues/1)); QEMU's TCG doesn't model the fault. The driver now uses 32-bit volatile accesses there |
-| `0015` [starnix] Handle MSG_ERRQUEUE and FIONREAD on datagram sockets | `libslirp` (QEMU's `-netdev user`) handles incoming UDP packets by calling `recvmsg(..., MSG_ERRQUEUE)` and then `ioctl(fd, FIONREAD, &len)` before `recvfrom()`. Starnix only returned `EAGAIN` for `MSG_ERRQUEUE` on stream sockets (on datagram sockets `zxio` ignored the flag and consumed the real reply packet) and only handled `FIONREAD` on stream sockets (`ENOTTY` on datagram sockets), dropping all UDP replies (including DNS) when running QEMU inside Starnix |
-| `0016` [starnix] Re-arm EPOLLET wait before querying events | In `EpollFileObject::wait_with_lazy_deadline()`, re-arm `wait_on_file_edge_triggered()` (`ZX_WAIT_ASYNC_EDGE`) before calling `target.query_events()` and OR the result into `reported_events`. Closes a missed-wakeup race where Go netpoller clients (such as `cipd` during `jiri update`) stalled indefinitely with unread bytes queued in `Recv-Q` |
-| `0017` [starnix] Mount persistent /data/persist at /mnt in docker containers | Requests optional `data` storage at `/data` and mounts `/mnt:remotefs:/data/persist:nodev,relatime,nofail` in `gen_docker_container`, giving containers persistent, executable Fxfs storage that scales transparently when `fxfs.qcow2` is resized |
-| `0018` [starnix] Support execve on multi-threaded processes | Implements `ThreadGroup::dethread_for_exec()` and calls it from `CurrentTask::exec()` when `tasks_count() > 1` instead of returning `EINVAL`. Terminates sibling threads, rejects concurrent `add_task()`, and waits killably on `lifecycle_waiters` (`TaskRemoved`) before `finish_exec()`, unblocking multi-threaded Go binaries (`rules_go` `filterbuildid`) that call `execve(2)` |
-| `0019` [starnix] Return ENOTSUP for POSIX ACL xattrs | Returns `ENOTSUP` from `FsNode::check_xattr_access()` for `system.posix_acl_{access,default}` instead of requiring `CAP_SYS_ADMIN` or falling through to raw xattr storage. Fixes GNU `cp -p` failing with `EPERM` for non-root users on `remotefs` (Fxfs) and stripping file modes to `0700+`/`0600+` for root on `tmpfs` (breaking `mmdebstrap` `usrmerge` and `base-files`) |
-| `0020` [build] Cap local release Rust link concurrency by CPU and RAM | Caps `build/toolchain/get_concurrent_jobs.py`'s `highmem` pool by `max(1, cpu_cap // 4)` in addition to RAM (`highmem = 4` on 16 vCPUs) and assigns local release `rustc_binary`, `rustc_cdylib`, `rustc_dylib`, and `rustc_staticlib` targets to `//build/config:highmem` so Ninja does not oversubscribe fat-LTO links |
-| `0021` [starnix] Mount /mnt with noatime,nosuid in docker containers | Mounts persistent `/mnt` (`remotefs:/data/persist`) with `noatime,nosuid` instead of `relatime` to avoid per-read atime metadata write amplification |
-| `0022` Avoid acquiring mm.state lock in `/proc/<pid>/{stat,cmdline}` | Reads `/proc/<pid>/stat` and `cmdline` via lock-free atomics/snapshots instead of contending on `mm.state` during multi-threaded builds and fat-LTO waves |
-| `0023` Implement KVM `STEAL_TIME` and `PV_TLB_FLUSH` | Enables KVM paravirtualized steal-time and TLB flush in Zircon x86 so preempted vCPUs skip synchronous shootdown IPIs |
-| `0024` [zircon] Add local-only fast path in `mp::sync_exec_raw` | Skips global IPI lock and cross-CPU signaling when `MpIpiTarget::Mask` targets only the current CPU |
-| `0025` [build][bazel] Remove unconditional `unix_digest_hash_attribute_name` | Drops `startup --unix_digest_hash_attribute_name` from `template.bazelrc` to avoid per-file `getxattr`/`setxattr` FIDL calls on Fxfs/`remotefs` |
-| `0026` [build][bazel] Disable unconditional `--config=_profiling` | Disables unconditional Bazel `--config=_profiling` in `generate_invocation_bazelrc.py` to avoid trace/profile serialization overhead on every invocation |
-| `0027` [starnix] Raise default container `dirent_cache_size` to 32768 | Raises Starnix's default container `dirent_cache_size` from `2048` to `32768` in `container_config.shard.cml` so deep build trees do not thrash parent directory dentries and trigger uncached Fxfs FIDL IPC storms |
+| `0010` [boards] Provide Intel HD Audio on the arm64 board | Includes the intel-hda drivers in arm64 eng builds; QEMU's `virt` machine takes `-device intel-hda` on its PCI bus |
+| `0011` [starnix][stardev] Play the container's sound through Fuchsia | The audio bridge (see [Sound](#sound)), and the `dev-audio-output` route from `session_manager` to the session |
+| `0012` [starnix] Show SECCOMP_RET_TRAP handlers the syscall's arguments | For a seccomp `SECCOMP_RET_TRAP`, Linux shows the `SIGSYS` handler the registers from syscall entry; Starnix put the syscall number in the return register, which on arm64 is also the first argument (`x0`). Firefox's sandboxed content processes trap file opens and forward them, with the arguments from the signal frame, to a broker; on arm64 they couldn't open fonts and never drew pages. x64 wasn't affected |
+| `0013` [intel-hda] Don't memset or memcpy uncached DMA buffers | The stream's buffer descriptor list and the CORB/RIRB page are mapped uncached, which on arm64 is Device memory, where `memset`'s `DC ZVA` always raises an alignment fault. Configuring a stream crashed the driver host, and the system rebooted in a loop under Hypervisor.framework ([#1](https://github.com/flamecoals/debian-on-fuchsia/issues/1)); QEMU's TCG doesn't model the fault. The driver now uses 32-bit volatile accesses there |
+| `0014` [starnix] Handle MSG_ERRQUEUE and FIONREAD on datagram sockets | `libslirp` (QEMU's `-netdev user`) handles incoming UDP packets by calling `recvmsg(..., MSG_ERRQUEUE)` and then `ioctl(fd, FIONREAD, &len)` before `recvfrom()`. Starnix only returned `EAGAIN` for `MSG_ERRQUEUE` on stream sockets (on datagram sockets `zxio` ignored the flag and consumed the real reply packet) and only handled `FIONREAD` on stream sockets (`ENOTTY` on datagram sockets), dropping all UDP replies (including DNS) when running QEMU inside Starnix |
+| `0015` [starnix] Mount persistent /data/persist at /mnt in docker containers | Requests optional `data` storage at `/data` and mounts `/mnt:remotefs:/data/persist:nodev,relatime,nofail` in `gen_docker_container`, giving containers persistent, executable Fxfs storage that scales transparently when `fxfs.qcow2` is resized |
+| `0016` [starnix] Support execve on multi-threaded processes | Implements `ThreadGroup::dethread_for_exec()` and calls it from `CurrentTask::exec()` when `tasks_count() > 1` instead of returning `EINVAL`. Terminates sibling threads, rejects concurrent `add_task()`, and waits killably on `lifecycle_waiters` (`TaskRemoved`) before `finish_exec()`, unblocking multi-threaded Go binaries (`rules_go` `filterbuildid`) that call `execve(2)` |
+| `0017` [starnix] Return ENOTSUP for POSIX ACL xattrs | Returns `ENOTSUP` from `FsNode::check_xattr_access()` for `system.posix_acl_{access,default}` instead of requiring `CAP_SYS_ADMIN` or falling through to raw xattr storage. Fixes GNU `cp -p` failing with `EPERM` for non-root users on `remotefs` (Fxfs) and stripping file modes to `0700+`/`0600+` for root on `tmpfs` (breaking `mmdebstrap` `usrmerge` and `base-files`) |
+| `0018` [build] Cap local release Rust link concurrency by CPU and RAM | Caps `build/toolchain/get_concurrent_jobs.py`'s `highmem` pool by `max(1, cpu_cap // 4)` in addition to RAM (`highmem = 4` on 16 vCPUs) and assigns local release `rustc_binary`, `rustc_cdylib`, `rustc_dylib`, and `rustc_staticlib` targets to `//build/config:highmem` so Ninja does not oversubscribe fat-LTO links |
+| `0019` [starnix] Mount /mnt with noatime,nosuid in docker containers | Mounts persistent `/mnt` (`remotefs:/data/persist`) with `noatime,nosuid` instead of `relatime` to avoid per-read atime metadata write amplification |
+| `0020` Avoid acquiring mm.state lock in `/proc/<pid>/{stat,cmdline}` | Reads `/proc/<pid>/stat` and `cmdline` via lock-free atomics/snapshots instead of contending on `mm.state` during multi-threaded builds and fat-LTO waves |
+| `0021` Implement KVM `STEAL_TIME` and `PV_TLB_FLUSH` | Enables KVM paravirtualized steal-time and TLB flush in Zircon x86 so preempted vCPUs skip synchronous shootdown IPIs |
+| `0022` [zircon] Add local-only fast path in `mp::sync_exec_raw` | Skips global IPI lock and cross-CPU signaling when `MpIpiTarget::Mask` targets only the current CPU |
+| `0023` [build][bazel] Remove unconditional `unix_digest_hash_attribute_name` | Drops `startup --unix_digest_hash_attribute_name` from `template.bazelrc` to avoid per-file `getxattr`/`setxattr` FIDL calls on Fxfs/`remotefs` |
+| `0024` [build][bazel] Disable unconditional `--config=_profiling` | Disables unconditional Bazel `--config=_profiling` in `generate_invocation_bazelrc.py` to avoid trace/profile serialization overhead on every invocation |
+| `0025` [starnix] Raise default container `dirent_cache_size` to 32768 | Raises Starnix's default container `dirent_cache_size` from `2048` to `32768` in `container_config.shard.cml` so deep build trees do not thrash parent directory dentries and trigger uncached Fxfs FIDL IPC storms |
 
 Patches `0001` to `0004` are based on earlier Fuchsia work, ported to the
 pinned revision; each commit message says what changed. `0005` to
-`0027` were written for this repo. Two earlier patches — counting threads in
-`/proc/<pid>/task`'s link count (former `0010`) and naming the `intel-hda` QEMU
-codec component `qemu-audio-codec` (former `0011`) — were fixed upstream and
-dropped.
+`0025` were written for this repo. Four earlier patches were fixed upstream and
+dropped: counting threads in `/proc/<pid>/task`'s link count (former `0010`),
+naming the `intel-hda` QEMU codec component `qemu-audio-codec` (former `0011`),
+preserving `AF_UNIX` lookup errnos such as `ENOENT` (former `0010`, fixed in
+`e497f1f949e`), and re-querying readiness after re-arming `EPOLLET` waits
+(former `0016`, fixed in `7ee2b29ab5c`).
 
 ### arm64
 
@@ -499,8 +499,8 @@ on Google Cloud (see [Build it on Google Cloud](#build-it-on-google-cloud)).
 The templates check out Fuchsia at a fixed
 [integration](https://fuchsia.googlesource.com/integration) commit, so a build
 can be reproduced later and the patches apply. The `integration_revision`
-variable defaults to `77fd94b6ef4aaa63ee9a8a8c0b93a0faa0d85ec2`, which pins
-fuchsia.git at `2c695788c22` (2026-12-10).
+variable defaults to `d448914bbd76238e9d0a9c96d9c6f41b70b03bcf`, which pins
+fuchsia.git at `5640221c499` (2026-12-23).
 
 The scripts check out that commit in `integration/` and run
 `jiri update -local-manifest-project=integration`, which syncs every project to
@@ -910,7 +910,7 @@ git format-patch -o /path/to/debian-on-fuchsia/patches "$(git merge-base HEAD or
 - arm64 has been run in software emulation on x64 hosts (most recently under
   QEMU 10.0.13 on Debian 13 for v0.1.1, alongside x64 KVM/TCG and `--headless`
   emulator tests) and with Hypervisor.framework on an Apple Silicon Mac (v0.0.5
-  by the maintainer; v0.0.6 boot-looped there, see patch `0014`; v0.1.1 was not
+  by the maintainer; v0.0.6 boot-looped there, see patch `0013`; v0.1.1 was not
   tested on Apple Silicon). KVM on arm64 Linux hosts is untested. There is no
   arm64 emulator bundle. Software emulation doesn't catch faults that only
   hardware raises, such as alignment faults on Device memory.
