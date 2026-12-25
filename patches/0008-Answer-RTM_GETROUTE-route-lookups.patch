@@ -1,7 +1,7 @@
 From 898bf7dce7c984055379b7cd5feb9f378184ab26 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Thu, 10 Dec 2026 23:03:24 -0800
-Subject: [PATCH 08/25] Answer RTM_GETROUTE route lookups
+Subject: [PATCH 08/26] Answer RTM_GETROUTE route lookups
 
 A non-dump RTM_GETROUTE request with an RTA_DST attribute asks which
 route packets to that address take (`ip route get ADDRESS`). Netlink

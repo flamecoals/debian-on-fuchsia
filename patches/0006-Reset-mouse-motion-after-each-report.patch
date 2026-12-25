@@ -1,7 +1,7 @@
 From 51830ce09a82defdd91852e88a6efc61a33b0535 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Thu, 10 Dec 2026 23:03:16 -0800
-Subject: [PATCH 06/25] Reset mouse motion after each report
+Subject: [PATCH 06/26] Reset mouse motion after each report
 
 The virtio mouse driver kept rel_x, rel_y and rel_wheel in its report
 across EV_SYN, and never initialized them. Virtio (like evdev) only

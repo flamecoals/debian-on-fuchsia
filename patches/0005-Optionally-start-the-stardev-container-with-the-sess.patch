@@ -1,7 +1,7 @@
 From 8ec07cb197aeeb93e4cee2a1569da57a1f9a7981 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Thu, 10 Dec 2026 23:03:16 -0800
-Subject: [PATCH 05/25] Optionally start the stardev container with the session
+Subject: [PATCH 05/26] Optionally start the stardev container with the session
 
 Add a `workbench_session_autostart_stardev` GN arg. When set, the
 workbench session declares the `stardev` Starnix container as an eager

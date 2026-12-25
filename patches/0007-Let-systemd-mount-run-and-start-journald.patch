@@ -1,7 +1,7 @@
 From 77f84c715040f7f64f9049ea8ab121f19bac8977 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Thu, 10 Dec 2026 23:03:24 -0800
-Subject: [PATCH 07/25] Let systemd mount /run and start journald
+Subject: [PATCH 07/26] Let systemd mount /run and start journald
 
 Two gaps stopped Debian's systemd (252) from booting as a container's
 init:

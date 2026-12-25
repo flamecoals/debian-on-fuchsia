@@ -1,7 +1,7 @@
 From e1a11fddb84220baf1049e06a0757a5d75bdffec Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Thu, 10 Dec 2026 23:04:16 -0800
-Subject: [PATCH 13/25] Don't memset or memcpy uncached DMA buffers
+Subject: [PATCH 13/26] Don't memset or memcpy uncached DMA buffers
 
 The stream's buffer descriptor list and the CORB/RIRB page are mapped
 ZX_CACHE_POLICY_UNCACHED_DEVICE, which is Device memory on arm64. There,

@@ -1,7 +1,7 @@
 From 3745a9a22e598c848e6cfa7365c9559e6f458d18 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Thu, 10 Dec 2026 23:03:16 -0800
-Subject: [PATCH 02/25] Fix LockDep inversion and fb writeback
+Subject: [PATCH 02/26] Fix LockDep inversion and fb writeback
 
 Add FBIOPUT_VSCREENINFO writeback and stride calculation to the
 Starnix framebuffer module, and add standard x86_64 CPU flags to

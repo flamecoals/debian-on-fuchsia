@@ -1,7 +1,7 @@
 From 2c8a102ab9bca966a6c8a2c0bbe03e89f9123f6b Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Mon, 14 Dec 2026 22:38:32 -0800
-Subject: [PATCH 18/25] Cap local release Rust link concurrency by CPU and RAM
+Subject: [PATCH 18/26] Cap local release Rust link concurrency by CPU and RAM
 
 Cap the highmem Ninja pool by cpu_count // 4 in addition to RAM in
 get_concurrent_jobs.py, and assign local release rustc_binary,

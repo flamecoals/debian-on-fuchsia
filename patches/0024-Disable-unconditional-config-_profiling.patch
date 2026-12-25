@@ -1,7 +1,7 @@
 From 11c7006c94b43cdd25f8a8fd872aa40722afc4fa Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Sun, 20 Dec 2026 13:46:41 -0800
-Subject: [PATCH 24/25] Disable unconditional --config=_profiling
+Subject: [PATCH 24/26] Disable unconditional --config=_profiling
 
 Avoids tracing/profile serialization overhead on every Bazel invocation.
 
