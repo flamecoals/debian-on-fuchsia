@@ -1,7 +1,7 @@
 From ae03562256a8296ee04af75b96deb98530c977b9 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Thu, 10 Dec 2026 23:04:16 -0800
-Subject: [PATCH 10/26] Provide Intel HD Audio on the arm64 board
+Subject: [PATCH 10/27] Provide Intel HD Audio on the arm64 board
 
 QEMU's virt machine can have an Intel HD Audio controller on its PCI
 bus (-device intel-hda), like the x64 board's q35. Provide the

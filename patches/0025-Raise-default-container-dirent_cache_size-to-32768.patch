@@ -1,7 +1,7 @@
 From 18b53b1d5f7670ae3cb809b6d55a7eac81996cd8 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Tue, 22 Dec 2026 16:43:29 -0800
-Subject: [PATCH 25/26] Raise default container dirent_cache_size to 32768
+Subject: [PATCH 25/27] Raise default container dirent_cache_size to 32768
 
 Raise the default container dirent_cache_size from 2048 to 32768 in
 container_config.shard.cml so deep build trees (such as self-hosted

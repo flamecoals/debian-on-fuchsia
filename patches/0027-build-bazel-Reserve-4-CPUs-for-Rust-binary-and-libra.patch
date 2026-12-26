@@ -1,0 +1,83 @@
+From f56ece4a395e87f5f6ed870c7765086ddc739e28 Mon Sep 17 00:00:00 2001
+From: Anonymous <anonymous@flamecoals.com>
+Date: Sat, 26 Dec 2026 12:33:23 -0800
+Subject: [PATCH 27/27] [build][bazel] Reserve 4 CPUs for Rust binary and
+ library link actions
+
+Pass crate_info.type into get_rustc_resource_set() in rules_rust and
+reserve at least 4 CPUs (resource_set = {"cpu": 4}) for Rust link
+crate types (bin, cdylib, dylib, staticlib).
+
+Matches the Ninja //build/config:highmem (cpu_count // 4) cap for
+Bazel-migrated platform Rust binaries (such as //bundles/assembly:platform),
+capping concurrent fat-LTO rustc links to 4 on a 16-vCPU VM (and 8 on a
+32-vCPU host) while keeping C++, FIDL, and rlib compiles at full --jobs=8.
+
+Change-Id: Ic3718c5429bd3f9b99ec8a296ec84f88630a70db
+---
+ .../rules_rust+/rust/private/rustc.bzl          |  4 ++--
+ .../rust/private/rustc_resource_set.bzl         | 17 +++++++++++------
+ 2 files changed, 13 insertions(+), 8 deletions(-)
+
+diff --git a/third_party/bazel_vendor/fuchsia_in_tree/rules_rust+/rust/private/rustc.bzl b/third_party/bazel_vendor/fuchsia_in_tree/rules_rust+/rust/private/rustc.bzl
+index 343a400063a..e13ff68d2e4 100644
+--- a/third_party/bazel_vendor/fuchsia_in_tree/rules_rust+/rust/private/rustc.bzl
++++ b/third_party/bazel_vendor/fuchsia_in_tree/rules_rust+/rust/private/rustc.bzl
+@@ -2084,7 +2084,7 @@ def rustc_compile_action(
+             ),
+             exec_group = rustc_exec_group,
+             toolchain = rustc_toolchain,
+-            resource_set = get_rustc_resource_set(toolchain),
++            resource_set = get_rustc_resource_set(toolchain, crate_info.type),
+             execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
+         )
+         if args_metadata:
+@@ -2126,7 +2126,7 @@ def rustc_compile_action(
+             ),
+             exec_group = rustc_exec_group,
+             toolchain = rustc_toolchain,
+-            resource_set = get_rustc_resource_set(toolchain),
++            resource_set = get_rustc_resource_set(toolchain, crate_info.type),
+             execution_requirements = {"supports-path-mapping": ""} if args.supports_path_mapping else None,
+         )
+     else:
+diff --git a/third_party/bazel_vendor/fuchsia_in_tree/rules_rust+/rust/private/rustc_resource_set.bzl b/third_party/bazel_vendor/fuchsia_in_tree/rules_rust+/rust/private/rustc_resource_set.bzl
+index 9e49bee4a92..1fb4a16c85f 100644
+--- a/third_party/bazel_vendor/fuchsia_in_tree/rules_rust+/rust/private/rustc_resource_set.bzl
++++ b/third_party/bazel_vendor/fuchsia_in_tree/rules_rust+/rust/private/rustc_resource_set.bzl
+@@ -276,21 +276,26 @@ def is_codegen_units_enabled(toolchain):
+ 
+     return True
+ 
+-def get_rustc_resource_set(toolchain):
++_LINK_CRATE_TYPES = ("bin", "cdylib", "dylib", "staticlib")
++
++def get_rustc_resource_set(toolchain, crate_type = None):
+     """Get the `ctx.actions.run.resource_set` for the `Rustc` action.
+ 
+     Args:
+         toolchain (rust_toolchain): The current rust_toolchain toolchain.
++        crate_type (str, optional): The crate type (e.g. "bin", "rlib", "cdylib").
+ 
+     Returns:
+         Optional[Callable]: A resource set appropriate for the current configuration.
+     """
+-    if not is_codegen_units_enabled(toolchain):
+-        return None
++    cpus = toolchain._codegen_units if is_codegen_units_enabled(toolchain) else 0
++    if crate_type in _LINK_CRATE_TYPES and cpus < 4:
++        cpus = 4
+ 
+-    codegen_units = toolchain._codegen_units
++    if cpus <= 0:
++        return None
+ 
+-    if codegen_units > len(_RESOURCE_SETS):
++    if cpus > len(_RESOURCE_SETS):
+         return _RESOURCE_SETS[len(_RESOURCE_SETS)]
+ 
+-    return _RESOURCE_SETS[codegen_units]
++    return _RESOURCE_SETS[cpus]
+-- 
+2.47.3
+

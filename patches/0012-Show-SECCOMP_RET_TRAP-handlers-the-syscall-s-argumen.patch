@@ -1,7 +1,7 @@
 From fdc8d7e7a9d705ab73f39eb7d171643eed4294cc Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Thu, 10 Dec 2026 23:04:16 -0800
-Subject: [PATCH 12/26] Show SECCOMP_RET_TRAP handlers the syscall's arguments
+Subject: [PATCH 12/27] Show SECCOMP_RET_TRAP handlers the syscall's arguments
 
 For a SECCOMP_RET_TRAP, Linux skips the syscall and rolls the return
 register back to its value at syscall entry (syscall_rollback()), so the

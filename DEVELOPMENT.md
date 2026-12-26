@@ -447,10 +447,11 @@ Applied in order with `git am` on top of fuchsia.git `5640221c499`:
 | `0024` [build][bazel] Disable unconditional `--config=_profiling` | Disables unconditional Bazel `--config=_profiling` in `generate_invocation_bazelrc.py` to avoid trace/profile serialization overhead on every invocation |
 | `0025` [starnix] Raise default container `dirent_cache_size` to 32768 | Raises Starnix's default container `dirent_cache_size` from `2048` to `32768` in `container_config.shard.cml` so deep build trees do not thrash parent directory dentries and trigger uncached Fxfs FIDL IPC storms |
 | `0026` [starnix] Share MemoryManager for `CLONE_VM \| CLONE_VFORK` and migrate on exec | Shares the parent's `MemoryManager` directly (running the child's initial Zircon thread inside the parent's `zx::Process`) on `CLONE_VM \| CLONE_VFORK` (`vfork()`/`posix_spawn()`), then creates a fresh `MemoryManager` in the child's own `root_vmar` and migrates to a Zircon thread in `child.thread_group().process` on `execve()`. Eliminates O(RSS) VMO snapshotting and Zircon `VmCowPages` clone-chain storms during large-JVM Bazel spawns (`30×` faster at 4 GiB RSS: `42.3 ms → 1.41 ms`) |
+| `0027` [build][bazel] Reserve 4 CPUs for Rust binary and library link actions | Passes `crate_info.type` into `get_rustc_resource_set()` in vendored `rules_rust` so `bin`, `cdylib`, `dylib`, and `staticlib` actions reserve at least `{"cpu": 4}` (`resource_set`), matching Ninja's `highmem` (`cpu_count // 4`) cap for Bazel-migrated platform Rust LTO links (4 concurrent links on a 16-vCPU VM, 8 on a 32-vCPU host) while keeping C++, FIDL, and `rlib` compiles at full `--jobs=8` |
 
 Patches `0001` to `0004` are based on earlier Fuchsia work, ported to the
 pinned revision; each commit message says what changed. `0005` to
-`0026` were written for this repo. Four earlier patches were fixed upstream and
+`0027` were written for this repo. Four earlier patches were fixed upstream and
 dropped: counting threads in `/proc/<pid>/task`'s link count (former `0010`),
 naming the `intel-hda` QEMU codec component `qemu-audio-codec` (former `0011`),
 preserving `AF_UNIX` lookup errnos such as `ENOENT` (former `0010`, fixed in

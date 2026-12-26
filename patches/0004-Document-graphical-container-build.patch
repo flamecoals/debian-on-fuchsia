@@ -1,7 +1,7 @@
 From 77f9de8bb267305a0d2bd4010bda1e05cbb4276e Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Thu, 10 Dec 2026 23:03:16 -0800
-Subject: [PATCH 04/26] Document graphical container build
+Subject: [PATCH 04/27] Document graphical container build
 
 Document how to build a graphical Debian 12 (bookworm) X11 image
 with Xorg, Fluxbox, and xterm, configure GN args (`stardev_path` and

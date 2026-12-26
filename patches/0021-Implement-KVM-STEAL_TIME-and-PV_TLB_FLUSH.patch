@@ -1,7 +1,7 @@
 From b7ca1f65bf72eeb9912a932b6db4b5d9b763eeb1 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Sun, 13 Dec 2026 22:04:30 -0800
-Subject: [PATCH 21/26] Implement KVM STEAL_TIME and PV_TLB_FLUSH
+Subject: [PATCH 21/27] Implement KVM STEAL_TIME and PV_TLB_FLUSH
 
 Enable per-CPU KVM steal time (MSR 0x4b564d03) when advertised by KVM
 and use KVM_FEATURE_PV_TLB_FLUSH in MmuPolicy::tlb_invalidate_impl() to

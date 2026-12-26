@@ -1,7 +1,7 @@
 From 3e9429876e66bfc4aaf9358bc1987a25e4b36a74 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Thu, 10 Dec 2026 23:02:19 -0800
-Subject: [PATCH 01/26] Support systemd init and console boot
+Subject: [PATCH 01/27] Support systemd init and console boot
 
 Add kernel primitives required by unmodified Debian userspace and
 systemd initialization:

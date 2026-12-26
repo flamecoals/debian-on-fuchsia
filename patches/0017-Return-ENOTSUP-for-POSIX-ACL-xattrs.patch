@@ -1,7 +1,7 @@
 From eb67c1ae0b12e4e91ca54fe614ed80c4d53b2558 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Sun, 13 Dec 2026 16:17:47 -0800
-Subject: [PATCH 17/26] Return ENOTSUP for POSIX ACL xattrs
+Subject: [PATCH 17/27] Return ENOTSUP for POSIX ACL xattrs
 
 Return ENOTSUP from FsNode::check_xattr_access() for
 system.posix_acl_access and system.posix_acl_default rather than

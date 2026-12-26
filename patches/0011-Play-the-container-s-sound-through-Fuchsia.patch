@@ -1,7 +1,7 @@
 From 802825f2ee3bc92841fe6e9a526e2d0c06badc64 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Thu, 10 Dec 2026 23:04:16 -0800
-Subject: [PATCH 11/26] Play the container's sound through Fuchsia
+Subject: [PATCH 11/27] Play the container's sound through Fuchsia
 
 Starnix has no ALSA devices. Add an audio bridge to the stardev
 package, started by the workbench session next to the container: it

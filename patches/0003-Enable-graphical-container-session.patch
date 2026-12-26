@@ -1,7 +1,7 @@
 From 3ff294ff0bbaf459b468ff3fb843fc75cff8f258 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Thu, 10 Dec 2026 23:03:16 -0800
-Subject: [PATCH 03/26] Enable graphical container session
+Subject: [PATCH 03/27] Enable graphical container session
 
 To run an unmodified graphical Linux desktop (such as Xorg or Wayland
 inside a Debian container) on Fuchsia workbench, the container requires

@@ -1,7 +1,7 @@
 From cd31a99b02df78a45b13089756cc6eba08c5f6b6 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Sun, 20 Dec 2026 13:46:40 -0800
-Subject: [PATCH 22/26] Add local-only fast path in mp::sync_exec_raw
+Subject: [PATCH 22/27] Add local-only fast path in mp::sync_exec_raw
 
 Skip global IPI lock and cross-CPU signaling when MpIpiTarget::Mask
 targets only the current CPU.

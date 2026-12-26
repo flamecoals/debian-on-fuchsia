@@ -1,7 +1,7 @@
 From 58240fc6b783089398be083ea0ee4113b1ba201b Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Thu, 10 Dec 2026 23:03:38 -0800
-Subject: [PATCH 09/26] Add an XRGB8888 (BGRA) framebuffer pixel format
+Subject: [PATCH 09/27] Add an XRGB8888 (BGRA) framebuffer pixel format
 
 The framebuffer is R8G8B8A8: red in the low byte (`red.offset = 0`).
 Xorg's fbdev driver follows that for its default visual, so programs

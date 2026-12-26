@@ -1,7 +1,7 @@
 From bd7dc748fba6ee5a925f585f3135f75c28324836 Mon Sep 17 00:00:00 2001
 From: Anonymous <anonymous@flamecoals.com>
 Date: Fri, 25 Dec 2026 12:22:22 -0800
-Subject: [PATCH 26/26] [starnix] Share MemoryManager for CLONE_VM |
+Subject: [PATCH 26/27] [starnix] Share MemoryManager for CLONE_VM |
  CLONE_VFORK and migrate on exec
 
 When clone() is called with CLONE_VM | CLONE_VFORK (without CLONE_THREAD),
