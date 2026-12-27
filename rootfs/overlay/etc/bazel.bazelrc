@@ -1,10 +1,12 @@
 # Run Bazel actions directly in the execroot instead of creating O(inputs)
 # processwrapper-sandbox symlink forests per action, keeping sandboxing only
-# where required (FuchsiaBoardConfiguration, backed by RAM tmpfs). Keep
-# Assembly actions local so ffx-product writes directly on /mnt. Cap Bazel
-# concurrency at 8 jobs to stay below the 16-vCPU Zircon TLB shootdown cliff.
+# where required (FuchsiaBoardConfiguration and board input bundle sets, backed
+# by RAM tmpfs). Keep Assembly actions local so ffx-product writes directly on
+# /mnt. Cap Bazel concurrency at 8 jobs to stay below the 16-vCPU Zircon TLB
+# shootdown cliff.
 build --spawn_strategy=local
 build --strategy=FuchsiaBoardConfiguration=sandboxed
+build --strategy_regexp=board.input.bundle.set=sandboxed
 build --sandbox_base=/tmp/bazel-sandbox
 build --strategy=Assembly=local
 build --jobs=8
